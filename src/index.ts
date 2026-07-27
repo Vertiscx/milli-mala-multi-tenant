@@ -12,7 +12,7 @@
 import { timingSafeEqual, createHash } from 'node:crypto'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { getConfig } from './platform/config.js'
-import { findRoute, type ServiceRoute } from './platform/http/routes.js'
+import { findRoute, type AnyRoute } from './platform/http/routes.js'
 import { archiveRoutes } from './services/archive/routes.js'
 import { FileTenantStore, resolveTenantConfig, sanitizeAuditParam } from './platform/tenant.js'
 import { loadTenants } from './tenants.config.js'
@@ -60,8 +60,8 @@ function getRequestBody(req: IncomingMessage, maxSize: number): Promise<string> 
   })
 }
 
-function sendJson(res: ServerResponse, statusCode: number, data: unknown): void {
-  res.writeHead(statusCode, { 'Content-Type': 'application/json' })
+function sendJson(res: ServerResponse, statusCode: number, data: unknown, extraHeaders?: Record<string, string>): void {
+  res.writeHead(statusCode, { 'Content-Type': 'application/json', ...extraHeaders })
   res.end(JSON.stringify(data))
 }
 
@@ -72,7 +72,7 @@ function handleHealth(_req: IncomingMessage, res: ServerResponse): void {
 async function dispatchServiceRoute(
   req: IncomingMessage,
   res: ServerResponse,
-  route: ServiceRoute,
+  route: AnyRoute,
   tenantStore: FileTenantStore,
   auditStore: FileAuditStore
 ): Promise<void> {
@@ -84,15 +84,24 @@ async function dispatchServiceRoute(
     } catch {
       return sendJson(res, 400, { error: 'Invalid JSON body' })
     }
+    const headers = req.headers as Record<string, string>
+
+    // Routes that resolve their own account context (e.g. the email service,
+    // which is keyed on the Zendesk subdomain, not brand_id) skip tenant
+    // resolution entirely and never receive a tenantConfig.
+    if (route.resolve === 'none') {
+      const unresolved = await route.handler({ body, rawBody, headers, auditStore })
+      return sendJson(res, unresolved.status, unresolved.body, unresolved.headers)
+    }
+
     const brandId = body.brand_id != null ? String(body.brand_id) : undefined
     if (!brandId) return sendJson(res, 400, { error: 'Missing brand_id' })
 
     const tenantConfig = await resolveTenantConfig(brandId, tenantStore)
     if (!tenantConfig) return sendJson(res, 400, { error: 'Invalid request' })
 
-    const headers = req.headers as Record<string, string>
     const result = await route.handler({ body, rawBody, headers, tenantConfig, auditStore })
-    sendJson(res, result.status, result.body)
+    sendJson(res, result.status, result.body, result.headers)
   } catch (error) {
     logger.error('HTTP handler error', { error: (error as Error).message })
     sendJson(res, 500, { error: 'Internal server error' })

@@ -117,6 +117,9 @@ export type AttachmentsResult = DownloadedAttachment[] & {
 export interface HandlerResult {
   status: number
   body: Record<string, unknown>
+  // Optional response headers merged into the HTTP response — this is what
+  // carries Retry-After from a handler that asks the caller to back off.
+  headers?: Record<string, string>
 }
 
 // ─── Audit Store ─────────────────────────────────────────────────────
