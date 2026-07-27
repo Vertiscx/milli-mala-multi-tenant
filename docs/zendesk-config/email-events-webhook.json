@@ -1,7 +1,7 @@
 {
   "webhook": {
     "name": "milli-mala email-events",
-    "description": "ZCONF-01. Delivers a ticket-created event to the milli-mala email-inspection gateway. Trigger-driven, so subscriptions must be exactly conditional_ticket_events. authentication is null by design: the gateway proves the origin of a delivery by verifying the Zendesk-minted HMAC signing secret, not by a static bearer stored in webhook config. SECURITY, since JSON carries no comments: the X-Milli-Mala-Account custom header is belt-and-braces context that travels alongside the account literal in the trigger payload, and it is NEVER the account selector. Anyone can send this endpoint any header they like, so the account identity carried by the header, by x-zendesk-account-id, or by the payload literal is attacker-controlled until the HMAC signature verifies. An unresolvable or mismatched account fails closed with a single neutral 401 that does not reveal whether the named account exists. CROSS-PHASE: the gateway trigger that fires this webhook is exempted on the split_ticket tag, and every split created by the gateway carries that tag at creation time (SPLT-02, Phase 10). Do not weaken the tag without reading the README.",
+    "description": "ZCONF-01. Delivers ticket-created events to the milli-mala email-inspection gateway. Origin is proven by the Zendesk-minted HMAC signing secret, not by webhook authentication. Rationale and security notes: docs/zendesk-config/README.md section 1.",
     "endpoint": "{{ENDPOINT}}",
     "http_method": "POST",
     "request_format": "json",
@@ -10,11 +10,8 @@
       "conditional_ticket_events"
     ],
     "authentication": null,
-    "custom_headers": [
-      {
-        "name": "X-Milli-Mala-Account",
-        "value": "{{ACCOUNT_KEY}}"
-      }
-    ]
+    "custom_headers": {
+      "X-Milli-Mala-Account": "{{ACCOUNT_KEY}}"
+    }
   }
 }

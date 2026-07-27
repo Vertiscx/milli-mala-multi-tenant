@@ -1,12 +1,13 @@
 {
   "trigger": {
     "title": "milli-mala - notify requester of received request (splits)",
-    "description": "ONE DOCUMENTED OPTION, NOT A PRESCRIPTION. The required outcome is that a split ticket produces the institution's normal new-request acknowledgement to the requester EXACTLY ONCE - zero and two are both install failures. How an account's notification triggers achieve that is an ops decision made at launch; this artefact serves whoever chooses to widen the received-request path. RATIONALE: someone who emails several institutions at once should receive the same acknowledgement from each that they would have received had they emailed each one separately. If the volume bothers a sender, the remedy is for them not to email several institutions - not for us to suppress notifications. The gateway never composes or sends an acknowledgement itself; it only makes the split look like a normal inbound email ticket so the account's own trigger fires. ROOT CAUSE (probe-confirmed): the stock Notify requester and CCs of received request trigger carries Current user Is (end user), and API-created splits are authored by the authenticating agent, so it can never match - this is not a channel problem, and widening triggers to the API channel fixes nothing. DUPLICATE HAZARD: the stock Notify requester of new proactive ticket trigger carries Current user Is (agent) and therefore ALREADY fires on API-created splits (probe-confirmed). Adding this clone on top of it without excluding splits from the proactive trigger sends TWO emails. That exclusion is one condition added by hand to the account-owned proactive trigger - Tags | Contains none of the following | split_ticket - and is deliberately documented as prose in the README rather than templated here, because the proactive trigger's full body is the account's, not ours. See the README for all three known-good options. CROSS-PHASE: this trigger is scoped by the split_ticket tag, which every split carries at creation time (SPLT-02, Phase 10). NOTIFICATION COPY: {{NOTIFICATION_SUBJECT}} and {{NOTIFICATION_BODY}} must be copied verbatim from that account's own stock received-request trigger. Do not invent the wording here - it is account-specific and citizen-facing. FIELD-NAME CAVEAT: the Current user condition is not listed in the public conditions reference; role is the field name observed in trigger exports. Before POSTing, GET the account's own stock received-request trigger and copy its Current user condition object verbatim, changing only end_user to agent. The README gives the jq one-liner.",
+    "description": "ONE DOCUMENTED OPTION, NOT A PRESCRIPTION (README section 5, configuration B). A split must acknowledge its requester EXACTLY ONCE; zero and two are both install failures. HAZARD: the stock proactive-ticket trigger already fires on splits, so applying this clone without excluding split_ticket from it sends two emails. Copy {{NOTIFICATION_SUBJECT}}, {{NOTIFICATION_BODY}} and the Current user condition verbatim from the account's stock received-request trigger.",
     "active": true,
     "conditions": {
       "all": [
         {
           "field": "update_type",
+          "operator": "is",
           "value": "Create"
         },
         {
@@ -21,6 +22,7 @@
         },
         {
           "field": "ticket_is_public",
+          "operator": "is",
           "value": "public"
         }
       ],
