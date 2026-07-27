@@ -13,6 +13,7 @@ Deployment guide for milli-mala, the multi-tenant Zendesk-to-archive gateway. Ea
 - [Option 4: Node.js on Server](#option-4-nodejs-on-server)
 - [Tenant Configuration](#tenant-configuration)
 - [Zendesk Setup](#zendesk-setup)
+  - [Email-inspection module (v3.0)](#email-inspection-module-v30)
 - [Testing Your Deployment](#testing-your-deployment)
 - [Updating](#updating)
 - [Troubleshooting](#troubleshooting)
@@ -467,6 +468,61 @@ The `doc_endpoint` value should match one of the keys in the tenant's `endpoints
 
 1. Save the trigger
 2. Ensure it is active
+
+### Email-inspection module (v3.0)
+
+The email-inspection module inspects **email-created tickets** at the level of a
+whole Zendesk **account**, rather than a single brand: it reads the original
+message's recipients and decides whether the sender addressed more than one
+institution. The ticket splitter is its first inspector.
+
+Its Zendesk-side configuration is a **separate, per-account procedure** — a
+different webhook, a different trigger and an acknowledgement decision, none of
+which are the archive service's Steps 1–3 above. Do not merge the two:
+
+- [`docs/zendesk-config/RUNBOOK.md`](docs/zendesk-config/RUNBOOK.md) — the
+  per-account install procedure, its live verification checks, and both
+  credential-rotation procedures.
+- [`docs/zendesk-config/README.md`](docs/zendesk-config/README.md) — the
+  committed webhook and trigger artefacts, their template variables, and the
+  drift check that proves live config still matches them.
+
+#### Environment variables
+
+`<KEY>` is the **upper-snake form of the account key** chosen in runbook step 1
+(`vinnueftirlit` → `EMAIL_VINNUEFTIRLIT_ZENDESK_SUBDOMAIN`). The same string
+appears in the trigger payload and the webhook's `X-Milli-Mala-Account` header;
+all three must agree, and a mismatch surfaces only as a 401.
+
+| Variable | Required | Default | Description |
+|---|---|---|---|
+| `EMAIL_ACCOUNTS` | Yes | — | Comma-separated roster of account keys the module serves, one per installed account. Adding an account is: append its key here, provision its four variables, restart. No code change. |
+| `EMAIL_<KEY>_ZENDESK_SUBDOMAIN` | Yes | — | That account's Zendesk subdomain. Never committed. |
+| `EMAIL_<KEY>_ZENDESK_EMAIL` | Yes | — | The API token owner's Zendesk address. The `/token` suffix is added in code — do not include it in the value. |
+| `EMAIL_<KEY>_ZENDESK_API_TOKEN` | Yes | — | **Secret.** The API token minted for that owner. |
+| `EMAIL_<KEY>_ZENDESK_WEBHOOK_SECRET` | Yes | — | **Secret.** Zendesk-minted per webhook; read in runbook step 3 from `GET /api/v2/webhooks/{id}/signing_secret`. |
+
+> **These are deliberately separate from the brand-scoped tenant variables in
+> `src/tenants.config.ts`.** Never reuse a tenant's Zendesk credential for the
+> email service, or the other way round. They have different owners, different
+> rotation cadences and different blast radii — a shared credential means
+> rotating one silently breaks the other.
+
+> **⚠️ Rotating a signing secret has no overlap window.** The new secret applies
+> from the moment of the reset, deliveries signed with the old one are answered
+> 401, and **Zendesk does not retry a 401** — those events are lost outright,
+> with no dead-letter and no replay. Rotate in a quiet window and sweep
+> afterwards for tickets that should have been split and were not. The full
+> procedure, including the deliberately unbuilt zero-loss alternative, is in
+> [`RUNBOOK.md`](docs/zendesk-config/RUNBOOK.md#rotating-the-signing-secret) —
+> follow it there rather than improvising from this callout.
+
+> **⚠️ API tokens must be minted before 2026-10-27.** After that date, existing
+> Zendesk accounts can no longer create new API tokens at all, so any account
+> this module will ever serve needs its token minted before the deadline — even
+> if it is only a candidate. Mint close to go-live, though: tokens unused for 30
+> days auto-deactivate from 2026-07-28, so a token provisioned far ahead needs a
+> scheduled liveness check to survive until first use.
 
 ---
 
