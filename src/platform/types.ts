@@ -62,6 +62,54 @@ export interface ZendeskTicket {
   updated_at?: string
   custom_fields?: ZendeskCustomField[]
   brand_id?: number
+  requester_id?: number
+  recipient?: string
+  tags?: string[]
+  description?: string
+  via?: ZendeskVia
+}
+
+/**
+ * The Zendesk `via` envelope — how a ticket/audit/event entered the system.
+ * Fields are raw as Zendesk returns them; no To/Cc semantics are implied here.
+ */
+export interface ZendeskVia {
+  channel?: string
+  source?: {
+    from?: {
+      address?: string
+      name?: string
+      original_recipients?: string[]
+    }
+    to?: {
+      address?: string
+      name?: string
+      // MIXED array (probe-confirmed): end-user CCs arrive as numeric user IDs,
+      // CC'd support addresses as raw strings.
+      email_ccs?: (string | number)[]
+    }
+  }
+}
+
+/**
+ * One event inside an audit. The index signature keeps the fields this
+ * milestone does not read available without forcing casts.
+ */
+export interface ZendeskAuditEvent {
+  via?: ZendeskVia
+  [key: string]: unknown
+}
+
+export interface ZendeskAudit {
+  id: number
+  ticket_id: number
+  created_at: string
+  author_id?: number
+  via?: ZendeskVia
+  // A follow-up ticket carries the mail envelope on an INNER event rather than
+  // on the audit's own `via`, so the recipient extractor must be able to walk
+  // this list — typing it as opaque objects would push that scan into unsafe casts.
+  events?: ZendeskAuditEvent[]
 }
 
 export interface ZendeskCustomField {

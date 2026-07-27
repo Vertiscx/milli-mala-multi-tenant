@@ -4,7 +4,7 @@
 
 import { createLogger } from './logger.js'
 import { fetchWithTimeout } from './http.js'
-import type { ZendeskTicket, ZendeskComment, ZendeskUser, DownloadedAttachment, AttachmentsResult, Logger } from './types.js'
+import type { ZendeskTicket, ZendeskComment, ZendeskUser, ZendeskAudit, DownloadedAttachment, AttachmentsResult, Logger } from './types.js'
 
 const logger: Logger = createLogger('zendesk')
 
@@ -43,11 +43,12 @@ export class ZendeskClient {
   async requestWrite(
     endpoint: string,
     method: 'PUT' | 'POST',
-    body: unknown
+    body: unknown,
+    extraHeaders: Record<string, string> = {}
   ): Promise<Record<string, unknown>> {
     const response = await fetchWithTimeout(`${this.baseUrl}${endpoint}`, {
       method,
-      headers: { 'Authorization': `Basic ${this.auth}`, 'Content-Type': 'application/json' },
+      headers: { 'Authorization': `Basic ${this.auth}`, 'Content-Type': 'application/json', ...extraHeaders },
       body: JSON.stringify(body)
     })
     if (!response.ok) {
@@ -76,6 +77,25 @@ export class ZendeskClient {
   async getTicketComments(ticketId: number): Promise<ZendeskComment[]> {
     const data = await this.request(`/tickets/${ticketId}/comments.json`)
     return (data.comments as ZendeskComment[]) || []
+  }
+
+  /**
+   * Fetch a ticket's audits. The default page size of 1 is deliberate: the
+   * 99% path only needs the Create audit, so one API call per event is the
+   * whole cost. Larger pages are an explicit opt-in for the split path.
+   */
+  async getTicketAudits(ticketId: number, opts: { pageSize?: number } = {}): Promise<ZendeskAudit[]> {
+    const data = await this.request(`/tickets/${ticketId}/audits.json?page[size]=${opts.pageSize ?? 1}`)
+    return (data.audits as ZendeskAudit[]) ?? []
+  }
+
+  /**
+   * Add tags to a ticket. This endpoint is additive and race-free — a
+   * read-modify-write on `ticket.tags` would drop tags added concurrently by
+   * an agent or a trigger, and tags are the idempotency mechanism.
+   */
+  async addTicketTags(ticketId: number, tags: string[]): Promise<void> {
+    await this.requestWrite(`/tickets/${ticketId}/tags.json`, 'PUT', { tags })
   }
 
   async getUser(userId: number): Promise<ZendeskUser> {
