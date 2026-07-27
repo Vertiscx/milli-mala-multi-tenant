@@ -3,8 +3,9 @@
  * Standalone HTTP server for non-Cloudflare deployments (Docker, K8s).
  *
  * Routes:
- *   POST /v1/webhook      — Zendesk webhook (ticket close → PDF → archive)
+ *   POST /v1/webhook       — Zendesk webhook (ticket close → PDF → archive)
  *   POST /v1/attachments   — Malaskrá attachment forwarding
+ *   POST /v1/email-events  — email inspectors (only when EMAIL_ACCOUNTS is set)
  *   GET  /v1/health        — Health check
  *   GET  /v1/audit         — Audit log query (requires AUDIT_SECRET)
  */
@@ -16,6 +17,9 @@ import { findRoute, type AnyRoute } from './platform/http/routes.js'
 import { archiveRoutes } from './services/archive/routes.js'
 import { FileTenantStore, resolveTenantConfig, sanitizeAuditParam } from './platform/tenant.js'
 import { loadTenants } from './tenants.config.js'
+import { EmailAccountStore } from './services/email/accounts.js'
+import { createEmailRoutes } from './services/email/routes.js'
+import { loadEmailAccounts } from './accounts.config.js'
 import { FileAuditStore } from './platform/fileAuditStore.js'
 import { createLogger } from './platform/logger.js'
 import type { Logger } from './platform/types.js'
@@ -38,6 +42,21 @@ function loadTenantStore(): FileTenantStore {
     return new FileTenantStore(loadTenants())
   } catch (err) {
     logger.error('Failed to load tenant config', { error: (err as Error).message })
+    throw err
+  }
+}
+
+/**
+ * Build the email account store from `EMAIL_ACCOUNTS` + `EMAIL_<KEY>_*`.
+ * A misconfigured account must crash the container at boot, so this rethrows
+ * exactly like `loadTenantStore` — an unset `EMAIL_ACCOUNTS` is not a
+ * misconfiguration and yields an empty store instead (see `startServer`).
+ */
+function loadEmailAccountStore(): EmailAccountStore {
+  try {
+    return new EmailAccountStore(loadEmailAccounts())
+  } catch (err) {
+    logger.error('Failed to load email account config', { error: (err as Error).message })
     throw err
   }
 }
@@ -152,7 +171,23 @@ function startServer(): void {
   const config = getConfig()
   const port = config.service.port
   const tenantStore = loadTenantStore()
+  const emailAccountStore = loadEmailAccountStore()
   const auditStore = new FileAuditStore(process.env.AUDIT_DIR || './audit-data')
+
+  // Two halves of one rule. First half — a deployment affordance: with no
+  // EMAIL_ACCOUNTS configured the email service is simply not deployed on this
+  // container, so the route is not registered at all and /v1/email-events 404s.
+  // That lets this code ship before DevOps provisions the email variables.
+  // Second half — strictness is NOT weakened: the moment EMAIL_ACCOUNTS names a
+  // key, every validation in the registry applies and any failure has already
+  // crashed the boot above.
+  let registry: AnyRoute[]
+  if (emailAccountStore.size === 0) {
+    logger.warn('EMAIL_ACCOUNTS is not set — email service not registered on this container')
+    registry = [...archiveRoutes]
+  } else {
+    registry = [...archiveRoutes, ...createEmailRoutes({ store: emailAccountStore })]
+  }
 
   const server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
     const url = new URL(req.url!, `http://localhost:${port}`)
@@ -160,7 +195,7 @@ function startServer(): void {
     if (url.pathname === '/v1/health' && req.method === 'GET') return handleHealth(req, res)
     if (url.pathname === '/v1/audit' && req.method === 'GET') return handleAuditHttp(req, res, url, auditStore, config.auditSecret)
 
-    const route = req.method === 'POST' ? findRoute(archiveRoutes, req.method, url.pathname) : undefined
+    const route = req.method === 'POST' ? findRoute(registry, req.method, url.pathname) : undefined
     if (route) return dispatchServiceRoute(req, res, route, tenantStore, auditStore)
 
     sendJson(res, 404, { error: 'Not found' })
