@@ -5,7 +5,7 @@
  * Docker / K8s      → config in code (src/tenants.config.ts) + env vars
  */
 
-import type { TenantConfig, EndpointConfig } from './types.js'
+import type { TenantConfig, EndpointConfig, ZendeskConfig } from './types.js'
 import { createLogger } from './logger.js'
 
 const logger = createLogger('tenant')
@@ -27,8 +27,34 @@ const PRIVATE_IP_PATTERNS = [
 const AUDIT_PARAM_PATTERN = /^[a-zA-Z0-9_-]+$/
 
 /** Minimum length for API keys and secrets (SYN-MUT-28-1) */
-const MIN_SECRET_LENGTH = 32
+export const MIN_SECRET_LENGTH = 32
 const MIN_PASSWORD_LENGTH = 16
+
+/**
+ * Is this a syntactically safe Zendesk subdomain? Exported so every service
+ * that builds a Zendesk base URL from operator input (archive tenants, email
+ * accounts) applies the same rule from one place.
+ */
+export function isValidSubdomain(value: string): boolean {
+  return SUBDOMAIN_PATTERN.test(value)
+}
+
+/**
+ * Collect the missing-field labels of a Zendesk credential block.
+ * Returns labels like `zendesk.subdomain`; `prefix` lets a caller relabel
+ * them for a non-tenant config shape.
+ */
+export function collectZendeskMissing(
+  zendesk: Partial<ZendeskConfig> | undefined,
+  prefix: string = 'zendesk'
+): string[] {
+  const missing: string[] = []
+  if (!zendesk?.subdomain) missing.push(`${prefix}.subdomain`)
+  if (!zendesk?.email) missing.push(`${prefix}.email`)
+  if (!zendesk?.apiToken) missing.push(`${prefix}.apiToken`)
+  if (!zendesk?.webhookSecret) missing.push(`${prefix}.webhookSecret`)
+  return missing
+}
 
 // ─── Tenant Store Interface ──────────────────────────────────────────
 
@@ -154,13 +180,13 @@ export function validateTenantCore(config: TenantConfig): void {
   if (!config.name) missing.push('name')
 
   // Zendesk section
-  if (!config.zendesk?.subdomain) missing.push('zendesk.subdomain')
-  if (!config.zendesk?.email) missing.push('zendesk.email')
-  if (!config.zendesk?.apiToken) missing.push('zendesk.apiToken')
-  if (!config.zendesk?.webhookSecret) missing.push('zendesk.webhookSecret')
+  missing.push(...collectZendeskMissing(config.zendesk))
 
-  // Validate subdomain format (prevents URL injection via crafted subdomains)
-  if (config.zendesk?.subdomain && !SUBDOMAIN_PATTERN.test(config.zendesk.subdomain)) {
+  // Validate subdomain format (prevents URL injection via crafted subdomains).
+  // Order is load-bearing: the subdomain-pattern throw precedes the missing
+  // throw, which precedes the strength checks — tests/tenant.test.ts asserts
+  // this precedence, so the extraction below must not reorder it.
+  if (config.zendesk?.subdomain && !isValidSubdomain(config.zendesk.subdomain)) {
     throw new Error(
       `Invalid tenant config for "${config.name || config.brand_id}": ` +
       `zendesk.subdomain contains invalid characters (must be alphanumeric/hyphens only)`
@@ -228,23 +254,28 @@ export function validateArchiveConfig(archive: NonNullable<TenantConfig['service
  * Rejects secrets that are too short or (by default) use only one repeated
  * character. Pass `allowRepeatedChars: true` for secrets the operator does
  * not control (e.g. user-set passwords on upstream systems).
+ *
+ * `configKind` defaults to `'tenant config'` so every existing tenant message
+ * is byte-identical; the email account registry passes `'email account config'`.
  */
-function validateSecretStrength(
+export function validateSecretStrength(
   value: string,
   fieldName: string,
   tenantLabel: string,
   minLength: number,
-  opts: { allowRepeatedChars?: boolean } = {}
+  opts: { allowRepeatedChars?: boolean; configKind?: string } = {}
 ): void {
+  const configKind = opts.configKind ?? 'tenant config'
+
   if (value.length < minLength) {
     throw new Error(
-      `Invalid tenant config for "${tenantLabel}": ${fieldName} must be at least ${minLength} characters`
+      `Invalid ${configKind} for "${tenantLabel}": ${fieldName} must be at least ${minLength} characters`
     )
   }
 
   if (!opts.allowRepeatedChars && new Set(value).size === 1) {
     throw new Error(
-      `Invalid tenant config for "${tenantLabel}": ${fieldName} must not be a repeated character`
+      `Invalid ${configKind} for "${tenantLabel}": ${fieldName} must not be a repeated character`
     )
   }
 }
