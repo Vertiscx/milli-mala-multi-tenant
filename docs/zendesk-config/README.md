@@ -31,6 +31,40 @@ detectable (section 6).
 The artefacts are deliberately account-agnostic. There is no per-account
 directory and no account subdomain anywhere in this repo — see section 7.
 
+### Why the webhook has no authentication
+
+`email-events-webhook.json` sets `"authentication": null` on purpose. The
+gateway proves the origin of a delivery by verifying the Zendesk-minted HMAC
+signing secret (install step 3), not by a static bearer token stored in webhook
+config — a value that would sit in Zendesk's admin UI, readable by every admin
+on the account, and would still not prove which account sent the request.
+
+The same reasoning is why `X-Milli-Mala-Account` is **never** the account
+selector; section 4 spells that out.
+
+### API constraints these files obey
+
+JSON carries no comments, so the constraints that shaped these files are
+recorded here. All three were hit on a real install; a violation is rejected at
+`POST` time with a generic `"Payload is invalid"` that names no field.
+
+| Constraint | Applies to | Consequence of breaking it |
+| --- | --- | --- |
+| `description` ≤ **255** characters | webhooks | `POST` fails with `Webhook description must be between 1 and 255 characters` |
+| `description` ≤ **512** characters | triggers | `POST` fails with `Description must not exceed 512 characters` |
+| `custom_headers` is a JSON **object** (`{"Name": "value"}`) | webhooks | An array of `{name, value}` pairs is rejected as `Payload is invalid`, with no indication that the header field is at fault |
+
+That is why the descriptions in these files are short pointers back to this
+README rather than the full rationale. **Keep them short.** If a constraint has
+to be explained, explain it here and reference the section — a description that
+grows past the limit turns into an install-time failure on the next account,
+long after whoever lengthened it has moved on.
+
+Condition objects also come back from `POST` with an explicit `"operator": "is"`
+added wherever the artefact omitted it (`update_type`, `role`,
+`ticket_is_public`). The committed artefacts carry that operator explicitly so
+the drift diff in section 6 stays empty on a fresh install.
+
 ### The `split_ticket` tag holds all of this up
 
 Every ticket the gateway creates carries the `split_ticket` tag at creation time
@@ -145,10 +179,19 @@ This is runbook step 6, and the mechanism is the **operator's choice** — see
 section 5. If the chosen route is "widen the received-request path", this
 directory supplies the clone:
 
+**Do not use `sed` for this one.** The acknowledgement copy is multi-line and
+often HTML, and `sed` mangles both. Copy it out of the account's own stock
+trigger and splice it in with `jq`, which quotes it correctly:
+
 ```bash
-sed -e "s|{{NOTIFICATION_SUBJECT}}|$ZD_ACK_SUBJECT|g" \
-    -e "s|{{NOTIFICATION_BODY}}|$ZD_ACK_BODY|g" \
-    auto-reply-split-clone.json > /tmp/ack-trigger.json
+# $ZD_STOCK_ACK_ID is the account's stock "received request" trigger,
+# found with the jq one-liner in the callout above.
+SUBJ=$(jq -r ".triggers[] | select(.id == $ZD_STOCK_ACK_ID) | .actions[0].value[1]" /tmp/triggers.json)
+jq -r ".triggers[] | select(.id == $ZD_STOCK_ACK_ID) | .actions[0].value[2]" /tmp/triggers.json > /tmp/ack-body.txt
+
+jq --arg s "$SUBJ" --rawfile b /tmp/ack-body.txt \
+   '.trigger.actions[0].value = ["requester_id", $s, ($b | rtrimstr("\n"))] | {trigger: .trigger}' \
+   auto-reply-split-clone.json > /tmp/ack-trigger.json
 
 curl -sS -u "$ZD_AUTH" -X POST \
   "https://$ZD_SUBDOMAIN.zendesk.com/api/v2/triggers.json" \
@@ -156,9 +199,11 @@ curl -sS -u "$ZD_AUTH" -X POST \
   -d @/tmp/ack-trigger.json | jq '.trigger.id'
 ```
 
-The acknowledgement copy is usually multi-line HTML, which `sed` handles badly.
-Paste it into `/tmp/ack-trigger.json` in an editor instead, or splice it in with
-`jq --rawfile`. Either way it must match the account's stock trigger exactly.
+`--rawfile` reads the body as a literal string, so placeholders such as
+`{{ticket.id}}` inside the copy survive untouched — the same trap as section 2,
+in a place where the copy is citizen-facing and a mangled placeholder ships to a
+real person. `rtrimstr("\n")` drops the newline `jq -r` adds on output; without
+it the clone's body differs from the stock trigger's by a trailing blank line.
 
 > **Copy the `Current user` condition from the account, do not trust ours.**
 > The public conditions reference does not document the `Current user`
@@ -167,7 +212,8 @@ Paste it into `/tmp/ack-trigger.json` in an editor instead, or splice it in with
 > changing only the value from `end_user` to `agent`:
 >
 > ```bash
-> curl -sS -u "$ZD_AUTH" "https://$ZD_SUBDOMAIN.zendesk.com/api/v2/triggers.json?page[size]=100" \
+> # -g stops curl parsing the [ ] in page[size] as a glob range
+> curl -gsS -u "$ZD_AUTH" "https://$ZD_SUBDOMAIN.zendesk.com/api/v2/triggers.json?page[size]=100" \
 >   | jq '.triggers[] | select(.title | test("received request")) | .conditions.all'
 > ```
 
@@ -205,7 +251,10 @@ checks; there is no offline substitute.
      | jq '.invocations[0] | {status, created_at}'
    ```
 
-   Expect exactly one invocation for that ticket.
+   Expect exactly one invocation for that ticket — but note that this list
+   carries **no ticket id**, so on an account with any live traffic it cannot
+   tell you which entry was yours. `RUNBOOK.md` step 7b has the per-ticket
+   version, which reads `request.payload` from each invocation's `attempts`.
 
 2. **Follow-ups fire too.** Reply by email to a closed ticket, which creates a
    follow-up ticket carrying via "System - ticket follow-up" rather than mail.
@@ -261,8 +310,11 @@ Fetch both objects, strip the server-assigned fields, and diff against the
 committed artefact with this account's values substituted:
 
 ```bash
-STRIP='del(.id, .created_at, .updated_at, .created_by_id, .updated_by_id,
-           .position, .raw_title, .url)'
+# Server-assigned fields, plus any key the API simply omits when it is null
+# (`authentication` is the one that matters — see the note below).
+STRIP='del(.id, .created_at, .updated_at, .created_by, .created_by_id,
+           .updated_by_id, .position, .raw_title, .url, .category_id,
+           .default) | with_entries(select(.value != null))'
 
 # Webhook
 curl -sS -u "$ZD_AUTH" "https://$ZD_SUBDOMAIN.zendesk.com/api/v2/webhooks/$ZD_WEBHOOK_ID" \
@@ -282,6 +334,20 @@ sed -e "s|{{ACCOUNT_KEY}}|$ZD_ACCOUNT_KEY|g" -e "s|{{WEBHOOK_ID}}|$ZD_WEBHOOK_ID
 
 diff -u /tmp/want-trigger.json /tmp/live-trigger.json
 ```
+
+Three of those deletions are not obvious, and every one of them was a
+false-positive hunk on a real install:
+
+- `created_by` — the **webhook** API returns `created_by`, not the
+  `created_by_id` the ticket-shaped endpoints use. Stripping only
+  `created_by_id` leaves it in the diff.
+- `category_id` and `default` — the **trigger** API assigns both on create.
+  They describe where the trigger sits in the Admin Center, not what it does.
+- `with_entries(select(.value != null))` — `email-events-webhook.json` sets
+  `"authentication": null` deliberately, to state that the webhook has no
+  HTTP-layer authentication. Zendesk stores that as "no authentication" and
+  **omits the key entirely** on read, so without the null-drop the artefact's
+  own documentation of intent shows up as drift.
 
 Empty diffs mean live config matches the reviewed artefact. Any hunk touching
 `conditions.all` is serious: the `current_tags not_includes split_ticket`

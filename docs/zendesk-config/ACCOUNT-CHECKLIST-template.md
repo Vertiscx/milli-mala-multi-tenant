@@ -54,19 +54,40 @@ ack_trigger_id: ________
 
 ## 3. CC and follower settings snapshot
 
-Record all seven verbatim from Admin Center → Objects and rules → Tickets →
-Settings → **CCs and followers**. These change the shape of the data the gateway
-reads, so a snapshot is the only way to explain later behaviour.
+Record all seven. They change the shape of the data the gateway reads, so a
+snapshot is the only way to explain later behaviour.
+
+They are visible in Admin Center → Objects and rules → Tickets → Settings →
+**CCs and followers**, and all seven are also readable from the API, which is
+faster and copy-pasteable:
+
+```bash
+curl -sS -u "$ZD_AUTH" "https://$ZD_SUBDOMAIN.zendesk.com/api/v2/account/settings.json" \
+  | jq '{
+      allow_ccs:                    .settings.active_features.allow_ccs,
+      end_users_may_add_ccs:        .settings.tickets.comment_email_ccs_allowed,
+      cc_blocklist:                 .settings.tickets.cc_blacklist,
+      allow_followers:              .settings.tickets.ticket_followers_allowed,
+      collaboration_enabled:        .settings.tickets.follower_and_email_cc_collaborations,
+      ccd_agent_becomes_follower:   .settings.tickets.agent_email_ccs_become_followers,
+      ccd_end_user_comments_public: .settings.tickets.email_comments_public
+    }'
+```
+
+Note the API spelling: the blocklist is `cc_blacklist`, and an **empty string is
+the "no entries" value** — not `null` and not an empty array. Record it as
+`(empty)` rather than leaving the row blank, so a filled checklist is
+distinguishable from an unfinished one.
 
 | Setting | Value |
 | --- | --- |
-| Allow CCs | `on / off` |
-| Allow end users to add CCs to requests | `on / off` |
-| CCs and followers blocklist — **contents** | `________` |
-| Allow followers | `on / off` |
-| Allow light agents to be added to tickets | `on / off` |
-| Automatically make a CCed agent a follower | `on / off` |
-| Make email comments from CCed end users public | `on / off` |
+| Allow CCs (`allow_ccs`) | `on / off` |
+| Allow end users to add CCs to requests (`comment_email_ccs_allowed`) | `on / off` |
+| CCs and followers blocklist — **contents** (`cc_blacklist`) | `________` |
+| Allow followers (`ticket_followers_allowed`) | `on / off` |
+| Allow light agents to be added to tickets (`follower_and_email_cc_collaborations`) | `on / off` |
+| Automatically make a CCed agent a follower (`agent_email_ccs_become_followers`) | `on / off` |
+| Make email comments from CCed end users public (`email_comments_public`) | `on / off` |
 
 > **Blocklist gotcha — reach for this when someone reports "the gateway is lying
 > about who was CC'd".** A blocklisted address is stripped from `email_ccs` but
@@ -82,14 +103,28 @@ and some are numeric user IDs. Confirm the shape on this account rather than
 assuming it.
 
 1. Send one real multi-recipient test email to this account: **2 TO + 1 CC**,
-   mixing a support address and an end-user address.
-2. Fetch the first audit:
+   mixing a support address and an end-user address. Write down the exact TO and
+   CC headers you sent *before* you look at the audit — the whole point of this
+   group is comparing Zendesk's view against the real header, and it is not a
+   comparison if you read the audit first and reconstruct what you must have
+   sent.
+2. Fetch the first audit. Note `-g` on `curl`: without it, the `[ ]` in
+   `page[size]` is parsed as a glob range and the request is refused with
+   `bad range in URL`.
 
    ```bash
-   curl -sS -u "$ZD_AUTH" \
+   curl -gsS -u "$ZD_AUTH" \
      "https://$ZD_SUBDOMAIN.zendesk.com/api/v2/tickets/$TICKET_ID/audits?page[size]=1" \
-     | jq '.audits[0].via.source.to'
+     | jq '.audits[0].via.source | {from, to}'
    ```
+
+   > **`original_recipients` is under `via.source.from`, not `.to`.** Fetching
+   > `.via.source.to` alone — the obvious thing to do, since that is where
+   > `email_ccs` lives — returns half the data, and the missing half is the one
+   > the TO reconstruction subtracts from. `.to` carries the single support
+   > address that received the mail plus `email_ccs`; `.from` carries the
+   > sender and the full `original_recipients` list, **including the sender's
+   > own address**.
 
 | Field | Value |
 | --- | --- |

@@ -45,14 +45,29 @@ gateway uses is a separate, long-lived API token documented in the
 [Credentials](#credentials-api-token-and-its-owner) section below; it is not the
 admin credential you use here.
 
-Set up the shell once. Nothing here is committed:
+Set up the shell once, **from this directory** — every `sed` below reads an
+artefact by its bare filename, so `docs/zendesk-config/` is the working
+directory for the whole install. Nothing here is committed:
 
 ```bash
+cd docs/zendesk-config
+
 export ZD_ADMIN_SUBDOMAIN='<the account subdomain>'
 export ZD_AUTH="admin@example.org/token:<api-token>"
 export ZD_ACCOUNT_KEY='<the account key from step 1>'
 export ZD_ENDPOINT='https://<gateway-host>/v1/email-events'
 ```
+
+Two notes on the variables, both of which cost time on a real install:
+
+- `ZD_AUTH` is the **literal** `email/token:token` form. The `/token` suffix is
+  part of the username and is not optional; without it Zendesk answers 401 as
+  though the password were wrong.
+- README §6's drift check uses `$ZD_SUBDOMAIN` while this file uses
+  `$ZD_ADMIN_SUBDOMAIN`. Export both to the same value, or the drift check
+  silently builds a request to `https://.zendesk.com`.
+
+You will also need `jq` on the path; every step here parses JSON with it.
 
 ## Step 1 — Choose the account key
 
@@ -159,11 +174,19 @@ gateway_trigger_id: <id>
 using the `jq` filter in README §6 (Drift check). Run the trigger half of that
 diff now, before doing anything else.
 
-The round-trip was probe-confirmed on the reference sandbox account on
-2026-07-27: `current_tags not_includes split_ticket` and the webhook JSON body
-containing `{{ticket.id}}` both survive POST→GET verbatim, with no operator
-normalisation and no placeholder expansion. So this diff is a **regression
-check**, not an open question.
+The round-trip was confirmed on a real install on 2026-07-27:
+`current_tags not_includes split_ticket` and the webhook JSON body containing
+`{{ticket.id}}` both survive POST→GET verbatim, with no placeholder expansion.
+So the loop guard half of this diff is a **regression check**, not an open
+question.
+
+The API does normalise in two ways, and README §6's filter and the committed
+artefacts already account for both — if you see either, it is not drift:
+
+- every condition comes back with an explicit `"operator": "is"` where the
+  artefact omitted it (the artefacts now carry it, so the diff stays empty);
+- the trigger gains `category_id` and `default`, and the webhook gains
+  `created_by`; all three are server-assigned and stripped by the filter.
 
 It is still mandatory on every account. The loop guard is the one condition whose
 loss is silent: a gateway trigger without `current_tags not_includes
@@ -175,23 +198,49 @@ with no error raised anywhere.
 Put the gateway trigger **last** in the account's create-time trigger set, so it
 sees the ticket's final tag state.
 
+> **`position` alone does not tell you the order.** Trigger positions are
+> numbered **within a category**, so several triggers on the same account
+> legitimately show `position: 1`. Zendesk executes categories in their own
+> order, then triggers by position inside each. "Last" therefore means *last
+> position in the last category*, and a listing sorted on `position` alone is
+> misleading.
+
+Fetch both objects and sort on the pair:
+
 ```bash
-curl -sS -u "$ZD_AUTH" \
+# -g is required: without it curl parses the [ ] in page[size] as a glob range
+# and refuses the URL with "bad range in URL".
+curl -gsS -u "$ZD_AUTH" \
   "https://$ZD_ADMIN_SUBDOMAIN.zendesk.com/api/v2/triggers.json?active=true&page[size]=100" \
-  | jq -r '.triggers[] | select(.conditions.all[]?.field == "update_type" and .conditions.all[]?.value == "Create")
-           | "\(.position)\t\(.id)\t\(.title)"' | sort -n
+  > /tmp/triggers.json
+
+curl -sS -u "$ZD_AUTH" \
+  "https://$ZD_ADMIN_SUBDOMAIN.zendesk.com/api/v2/trigger_categories" \
+  | jq -r '.trigger_categories[] | "\(.position)\t\(.id)\t\(.name)"' | sort -n
+
+# create-time triggers, in execution order (category position, then position)
+jq -r '.triggers[] | select(any(.conditions.all[]?; .field == "update_type" and .value == "Create"))
+       | "\(.category_id)\t\(.position)\t\(.id)\t\(.title)"' /tmp/triggers.json \
+  | sort -t$'\t' -k1,1 -k2,2n
 ```
 
-Reposition via Admin Center → Objects and rules → Business rules → Triggers, or
-`PUT /api/v2/triggers/reorder.json`.
+> **Use `any(.conditions.all[]?; ...)`, not two separate `[]?` tests.** Writing
+> `select(.conditions.all[]?.field == "update_type" and .conditions.all[]?.value == "Create")`
+> lets the two iterations match *different* conditions, so a trigger with an
+> unrelated `update_type` condition and an unrelated `Create` value passes — and
+> because `[]?` emits one output per match, matching triggers are printed twice.
+
+A freshly created trigger is placed in the last category at the last position,
+so on most accounts it is already last and no reorder is needed. Confirm it
+rather than assuming. Reposition via Admin Center → Objects and rules →
+Business rules → Triggers, or `PUT /api/v2/triggers/reorder.json`.
 
 Then review that list for **any create-time trigger that removes tags**:
 
 ```bash
-curl -sS -u "$ZD_AUTH" \
-  "https://$ZD_ADMIN_SUBDOMAIN.zendesk.com/api/v2/triggers.json?active=true&page[size]=100" \
-  | jq -r '.triggers[] | select(.actions[]?.field == "remove_tags" or .actions[]?.field == "set_tags")
-           | "\(.id)\t\(.title)\t\(.actions | map(select(.field=="remove_tags" or .field=="set_tags")))"'
+jq -r '.triggers[] | select(any(.actions[]?; .field == "remove_tags" or .field == "set_tags"))
+       | "\(.id)\t\(.title)\t\(.actions | map(select(.field=="remove_tags" or .field=="set_tags")))"' \
+  /tmp/triggers.json
 ```
 
 `set_tags` **replaces** the whole tag list, so it removes tags too. A create-time
@@ -252,6 +301,27 @@ in Zendesk's public conditions reference, so the robust path remains the one in
 README §4: read the account's own stock trigger and copy its condition object,
 changing only `end_user` to `agent`.
 
+### First, list every path that could acknowledge a split
+
+Before choosing a configuration, find out what the account would send today.
+Anything that notifies the requester on create, and whose conditions a split
+satisfies, is a path that will fire:
+
+```bash
+jq -r '.triggers[] | select(any(.actions[]?; .field == "notification_user"))
+       | "\(.id)\t\(.title)\n   conds: \(.conditions.all | map("\(.field) \(.operator) \(.value)") | join(" | "))\n   to: \(.actions | map(select(.field=="notification_user") | .value[0]) | join(","))\n"' \
+  /tmp/triggers.json
+```
+
+A split satisfies `update_type is Create`, `ticket_is_public is public`,
+`role is agent` and `current_tags includes split_ticket`. Read every trigger in
+that listing against those four facts. The count of triggers that match is the
+number of acknowledgements the account sends — and step 7a is a FAIL unless it
+is exactly one.
+
+Do this **before** applying anything. It is the only way to know whether the
+configuration you are about to choose adds a second email or the first one.
+
 ### Three complete configurations — choose one, apply all of it
 
 Each of the following is a **whole, sufficient answer** that lands on exactly one
@@ -267,14 +337,57 @@ valid **only** if the operator has read the wording a citizen would actually
 receive under that trigger and judged it acceptable as an acknowledgement of an
 emailed inquiry. Record that judgement, with the wording reviewed.
 
+> **On a stock account that wording is not an acknowledgement.** Zendesk's
+> default proactive body reads *"This ticket was created on your behalf."* — a
+> statement about internal mechanics, sent to a citizen who wrote in on their
+> own initiative and was told nothing about their inquiry being received. The
+> stock received-request body on the same account reads *"Your request has been
+> received and is being reviewed…"*, which is the acknowledgement the
+> requirement above actually describes.
+>
+> Read both before choosing. Configuration A is only the cheap option on an
+> account whose proactive trigger has been rewritten into a genuine
+> acknowledgement; on a default account it fails the intent of this step while
+> passing its count. Print them with:
+>
+> ```bash
+> jq -r '.triggers[] | select(.title | test("proactive|received request"; "i"))
+>        | "=== \(.title)\nSUBJECT: \(.actions[0].value[1])\n\(.actions[0].value[2])\n"' \
+>   /tmp/triggers.json
+> ```
+
 **Configuration B — proactive excluded, received-request path widened.**
 
 Both halves are required:
 
 1. Add `Tags | Contains none of the following | split_ticket` to the stock
    "Notify requester of new proactive ticket" trigger. That trigger is an
-   account-owned object, so this one condition is applied by hand in the Admin
-   Center — it is documented here as prose, never as a committed JSON file.
+   account-owned object, so it is documented here as prose and never as a
+   committed JSON file — but it may be applied by hand in the Admin Center or
+   by API, whichever the account prefers:
+
+   ```bash
+   jq '{trigger: {
+          actions:    (.triggers[] | select(.id == '"$ZD_PROACTIVE_ID"') | .actions),
+          conditions: {
+            all: ((.triggers[] | select(.id == '"$ZD_PROACTIVE_ID"') | .conditions.all)
+                  + [{field: "current_tags", operator: "not_includes", value: "split_ticket"}]),
+            any: []
+          }}}' /tmp/triggers.json > /tmp/proactive-put.json
+
+   curl -sS -u "$ZD_AUTH" -X PUT \
+     "https://$ZD_ADMIN_SUBDOMAIN.zendesk.com/api/v2/triggers/$ZD_PROACTIVE_ID.json" \
+     -H 'Content-Type: application/json' -d @/tmp/proactive-put.json \
+     | jq '.trigger.conditions.all'
+   ```
+
+   > **A trigger `PUT` that sends `conditions` without `actions` is rejected**
+   > with `Trigger must contain at least one action` — the update is validated
+   > as a whole record, not as a patch. Carry the existing `actions` array
+   > through unchanged, exactly as above. Read the response back and confirm the
+   > notification body is still the account's; a `PUT` that drops it silently
+   > replaces the account's citizen-facing copy.
+
 2. Install the received-request path for splits: apply
    `auto-reply-split-clone.json` (copy the account's own stock received-request
    subject and body **verbatim** into `{{NOTIFICATION_SUBJECT}}` and
@@ -330,9 +443,34 @@ Four live checks. There is no offline substitute for any of them.
    **public** first comment, `requester_id` set to a test end user whose mailbox
    you can read, created via the API as the authenticating agent (this is what
    makes `Current user` an agent, exactly as a real split does).
-2. Open the ticket's **Events** view in the agent interface and read which
-   notification triggers fired.
-3. Check the test end user's inbox.
+
+   ```bash
+   curl -sS -u "$ZD_AUTH" -X POST \
+     "https://$ZD_ADMIN_SUBDOMAIN.zendesk.com/api/v2/tickets.json" \
+     -H 'Content-Type: application/json' \
+     -d '{"ticket": {"subject": "install check - split shaped",
+                     "comment": {"body": "install check", "public": true},
+                     "requester_id": '"$ZD_TEST_REQUESTER_ID"',
+                     "brand_id": '"$ZD_BRAND_ID"',
+                     "tags": ["split_ticket"]}}' | jq '.ticket.id'
+   ```
+
+2. Read which notification triggers fired. The agent interface's **Events**
+   view shows this, and so does the audit API — which is scriptable and is what
+   you want when the account has several brands to check:
+
+   ```bash
+   curl -sS -u "$ZD_AUTH" \
+     "https://$ZD_ADMIN_SUBDOMAIN.zendesk.com/api/v2/tickets/$ZD_TICKET_ID/audits.json" \
+     | jq -c '[.audits[].events[] | select(.type == "Notification")
+               | {trigger: .via.source.from.title, subject, recipients: (.recipients | length)}]'
+   ```
+
+   One entry means Zendesk composed one notification. That is necessary and
+   **not sufficient** — it says nothing about delivery, so it does not replace
+   step 3.
+
+3. Check the test end user's inbox. This is the check that counts.
 
 **Exactly one acknowledgement email is a PASS. Zero is a FAIL. Two is a FAIL.**
 On a failure, go back to step 6 — a failure here almost always means half of
@@ -343,29 +481,72 @@ so an account with five brands is five checks and five PASSes.
 
 ### 7b — Positive: a real ticket fires the webhook
 
-Email in or create a normal ticket, then:
+Email in or create a normal ticket, then list the invocations.
+
+> **The invocations list does not say which ticket caused each entry.** It
+> carries ids, statuses and timestamps only, so "expect exactly one invocation"
+> is not something you can check against it directly on a busy account — and an
+> account with any live traffic will have entries you did not cause. The
+> per-ticket answer is one level down, in the **attempts** of each invocation:
+> `request.payload` is the trigger's JSON body, which carries `ticket_id`.
 
 ```bash
-curl -sS -u "$ZD_AUTH" \
-  "https://$ZD_ADMIN_SUBDOMAIN.zendesk.com/api/v2/webhooks/$ZD_WEBHOOK_ID/invocations" \
-  | jq '.invocations[0] | {status, created_at}'
+for i in $(curl -gsS -u "$ZD_AUTH" \
+             "https://$ZD_ADMIN_SUBDOMAIN.zendesk.com/api/v2/webhooks/$ZD_WEBHOOK_ID/invocations" \
+           | jq -r '.invocations[].id'); do
+  printf '%s  ' "$i"
+  curl -gsS -u "$ZD_AUTH" \
+    "https://$ZD_ADMIN_SUBDOMAIN.zendesk.com/api/v2/webhooks/$ZD_WEBHOOK_ID/invocations/$i/attempts" \
+    | jq -r '.attempts[0] | "ticket=\(.request.payload | fromjson | .ticket_id)  status=\(.status_code)  at=\(.completed_at)"'
+done
 ```
 
-Expect exactly one invocation for that ticket.
+Expect **exactly one line naming your ticket**. Count the lines for that ticket
+id, not the length of the invocations list.
+
+Two things this listing also proves, and they are worth reading once:
+
+- The `X-Milli-Mala-Account` header value comes back as `[SCRUBBED]`. Zendesk
+  redacts custom header values in the invocation log, so the log cannot be used
+  to confirm the account key reached the gateway. The `account` literal inside
+  `request.payload` is visible, and that is the one that matters (README §4).
+- Before the gateway exists, every attempt fails — a DNS or connection error
+  surfaced as `502` with the failure text in `response.payload`. That is the
+  expected result at install time and still proves the trigger fired.
 
 ### 7c — Positive: follow-ups fire too
 
 Reply by email to a **closed** ticket. That creates a follow-up ticket whose via
-channel is "System - ticket follow-up" rather than mail. Run the same
-`invocations` check and expect an invocation. The gateway trigger is deliberately
-not channel-conditioned (SPLT-07): a follow-up that is not inspected is a dropped
+source is `follow_up` rather than mail. Run the same attempts listing and expect
+one line for the new ticket. The gateway trigger is deliberately not
+channel-conditioned (SPLT-07): a follow-up that is not inspected is a dropped
 inquiry.
+
+**If the account has no closed ticket, this check has a four-day dependency** —
+Zendesk closes solved tickets on an automation, the API refuses to set `closed`
+directly, and nobody is waiting four days to finish an install. Two ways
+through, both legitimate:
+
+- Force one ticket closed with a temporary trigger — `Tags includes
+  <a throwaway tag>` → action `status: closed` — apply the tag to the ticket you
+  want closed, then **delete the temporary trigger immediately**. Leaving it on
+  the account is a live rule that closes tickets on a tag nobody remembers.
+- Create the follow-up through the API instead of by email, with
+  `"via_followup_source_id": <closed ticket id>` in the ticket body. The
+  resulting ticket carries `via.source.rel == "follow_up"`, which is the
+  property the gateway keys on.
+
+Either satisfies the check. Record which one was used.
 
 ### 7d — Negative: the loop guard holds
 
-Create a ticket already tagged `split_ticket` and confirm **zero** new
-invocations via the same `invocations` endpoint. If this fires, the tag exemption
+Create a ticket already tagged `split_ticket` and confirm **zero** invocations
+name it, using the same attempts listing as 7b. If this fires, the tag exemption
 is not live and every split will be split again.
+
+The split-shaped ticket from 7a is exactly this shape, so one ticket per brand
+serves both checks: 7a counts the acknowledgements it produced, 7d confirms it
+produced no invocation.
 
 > **Do not use `POST /api/v2/webhooks/test` as install verification.** It is the
 > obvious thing to reach for at exactly this point, and it proves nothing that
