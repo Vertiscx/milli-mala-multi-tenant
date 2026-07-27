@@ -408,10 +408,63 @@ Both halves are required:
 
 Same rule: both halves, or the outcome is wrong.
 
+### Check the From display name — it is not part of the wording you reviewed
+
+Whichever configuration is chosen, read the **From** line of the acknowledgement
+a split produces, not just its subject and body.
+
+Observed on the reference sandbox account, 2026-07-27: a split's acknowledgement
+arrived from **the API user's personal name**, while the same acknowledgement for
+a genuine inbound email arrived from the **brand name**.
+
+The cause is an account-wide setting:
+
+```bash
+curl -sS -u "$ZD_AUTH" "https://$ZD_ADMIN_SUBDOMAIN.zendesk.com/api/v2/account/settings.json" \
+  | jq '.settings.email.personalized_replies'
+```
+
+With **personalized email replies on**, Zendesk stamps the notifying user's own
+name onto the From line. A split is created by the API user, so that is whose
+name a citizen sees. A genuine inbound email is authored by the end user, so no
+agent is attributed and the support address's `name` is used instead — which is
+why the two differ on the same account, with the same trigger and the same copy.
+
+> **On a production account this is a decision, not a cosmetic detail.** An
+> official acknowledgement from an institution, signed with a named civil
+> servant's personal name, tells the citizen which employee's credential the
+> automation runs under. Settle it per account before go-live.
+
+Two remedies, and neither is free:
+
+- **Turn personalized replies off** (Admin Center → Channels → Email). The From
+  line becomes the support address's `name` — check that those names are set to
+  something a citizen should see:
+
+  ```bash
+  curl -sS -u "$ZD_AUTH" "https://$ZD_ADMIN_SUBDOMAIN.zendesk.com/api/v2/recipient_addresses" \
+    | jq '.recipient_addresses[] | {email, name, brand_id}'
+  ```
+
+  This is **account-wide**: it changes the From line on *every* agent reply, not
+  only on splits. That is an institution's decision about its own correspondence,
+  not ours to make for them.
+- **Run the gateway under a service identity** whose display name is the
+  institution's, rather than a person's. Cheaper politically, but the token still
+  inherits that user's permissions (see the credentials section) and Zendesk has
+  no restricted service role — so this changes the name, not the privilege.
+
+Record the observed From name and the decision in the checklist either way. It
+is not an install failure on a staging account; it is unfinished business on a
+production one.
+
 ### Record the decision
 
 ```
 ack_configuration: <A | B | C>
+ack_from_name: <what a citizen actually sees on the From line>
+ack_from_name_decision: <accepted | remedy applied | open>
+
 ack_trigger_id: <id of the trigger that produced the acknowledgement>
 ack_rationale: <why this account took this option>
 ```

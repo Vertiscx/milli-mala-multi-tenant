@@ -206,6 +206,16 @@ Repeat this block for **each brand** on the account.
 | Acknowledgement emails the requester actually received | `________` |
 | Which trigger produced each (from the ticket's **Events** view) | `________` |
 | **Result** | **PASS (exactly one) / FAIL** |
+| **From** display name a citizen sees on the split's acknowledgement | `________` |
+| Same as the From name on a genuine inbound email's acknowledgement | **yes / no** |
+| If no — decision | `accepted / remedy applied / open`, and by whom |
+
+The From-name rows are **not** part of the PASS/FAIL gate — a mismatch is not an
+install failure — but they are recorded per account because the remedy is an
+institution-level decision, not something the installer can settle. With
+`settings.email.personalized_replies` on, a split's acknowledgement carries the
+**API user's personal name**, while a genuine inbound email's carries the brand
+name. See runbook step 6 for the two remedies and their costs.
 
 On FAIL, go back to runbook step 6 — the usual cause is half of configuration B
 or C applied. The account is **not installed** until this passes.
