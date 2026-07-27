@@ -410,3 +410,222 @@ Any diff hunk touching `conditions.all` is serious: losing
 anywhere.
 
 ---
+
+# Credentials, storage and rotation
+
+Everything below is about the **runtime** credential the gateway uses, not the
+admin credential used once during the install steps above.
+
+## Credentials: API token and its owner
+
+A Zendesk API token **has no scopes**. It inherits the full permissions of the
+user whose email address is paired with it. There is no restricted role and no
+dedicated service user in this deployment: the token belongs to a named admin,
+so the gateway's runtime credential carries admin permissions.
+
+This is an **accepted, recorded risk**, not an oversight. The rationale: the
+gateway is an internal Digital Iceland deployment, access to the service and its
+secret store is admin-only, and Zendesk offers no token-scoping mechanism to use
+instead. It is written down here so nobody re-derives the analysis or "fixes" it
+with a mechanism Zendesk does not have.
+
+Two consequences follow, and both are operational:
+
+- **The checklist records who owns the token, per account.** Rotation and
+  offboarding both depend on that name. A token whose owner has left is a live
+  admin credential nobody is responsible for.
+- **The grant is already known if scoping ever arrives.** The gateway's runtime
+  calls are exactly:
+
+  | Call | Used for |
+  | --- | --- |
+  | `GET /api/v2/tickets/{id}/audits` | reading the original email's TO/CC via `email_ccs` |
+  | `POST /api/v2/tickets.json` | creating the split ticket |
+  | `PUT /api/v2/tickets/{id}.json` | tagging and linking the source ticket |
+  | `POST /api/v2/uploads.json` | re-uploading attachments onto the split |
+  | `GET /api/v2/recipient_addresses` | mapping support addresses to brands |
+
+  None of those needs admin. When OAuth becomes available, that list is the
+  grant to request.
+
+### How values travel
+
+**Code and variable NAMES travel in pull requests. Variable VALUES are delivered
+to Digital Iceland devops via the established secure channel — never committed,
+never emailed, never pasted into tickets.** This applies to the API token, the
+signing secret, and the account subdomain alike.
+
+## Dated deadlines
+
+Zendesk is retiring API-token authentication. These are calendar facts, not
+background:
+
+| Date | What happens |
+| --- | --- |
+| 2026-07-28 | Tokens unused for 30 days auto-deactivate (and are deleted 60 days later). Accounts **created on or after** this date cannot use API tokens at all. |
+| **2026-10-27** | **Existing accounts can no longer create new API tokens.** Every account this gateway will ever serve must have its token minted before this date. |
+| 2027-04-30 | All remaining API tokens are permanently deactivated. OAuth migration is mandatory by then. |
+
+Two consequences, spelled out:
+
+1. **Mint close to go-live, but before 2026-10-27.** After that date the option
+   is gone for accounts that do not already hold a token — including accounts
+   added to the gateway later. If an institution is even a candidate, mint its
+   token before the deadline.
+2. **Run a scheduled liveness check** so a token provisioned ahead of go-live is
+   not auto-deactivated by the 30-day inactivity rule before it is ever used:
+
+   ```bash
+   curl -sS -o /dev/null -w '%{http_code}\n' \
+     -u "$EMAIL_ACCT_AUTH" \
+     "https://$EMAIL_ACCT_SUBDOMAIN.zendesk.com/api/v2/users/me.json"
+   ```
+
+   Expect `200`. Anything else means the runtime credential is not usable, and
+   the gateway will fail every split on that account. Schedule it weekly, per
+   account, for the whole window between minting and go-live — and keep it
+   running afterwards as a cheap credential health check.
+
+> **The OAuth migration is not a drop-in string swap.** OAuth's API-created
+> token path caps `expires_in` at 48 hours and requires refresh handling, so the
+> migration adds a token lifecycle the gateway does not have today. Budget it as
+> work, not as a config change.
+
+## Environment variables
+
+The email-inspection module is **account-keyed**, following the same
+`<SCOPE>_ZENDESK_*` convention as the brand-scoped tenants in
+`src/tenants.config.ts`. `<KEY>` is the upper-snake form of the account key from
+step 1 (`vinnueftirlit` → `VINNUEFTIRLIT`).
+
+| Variable | Required | Secret | Value comes from |
+| --- | --- | --- | --- |
+| `EMAIL_ACCOUNTS` | yes | no | Comma-separated roster of account keys the module serves. One entry per installed account (step 1). |
+| `EMAIL_<KEY>_ZENDESK_SUBDOMAIN` | yes | no (but never committed) | The account's Zendesk subdomain. |
+| `EMAIL_<KEY>_ZENDESK_EMAIL` | yes | no (but never committed) | The token owner's Zendesk address. The `/token` suffix is added in code — do not include it in the value. |
+| `EMAIL_<KEY>_ZENDESK_API_TOKEN` | yes | **yes** | The API token minted for that owner (see the deadlines above). |
+| `EMAIL_<KEY>_ZENDESK_WEBHOOK_SECRET` | yes | **yes** | Zendesk-minted, read in install step 3 from `GET /api/v2/webhooks/{id}/signing_secret`. |
+
+> **These are separate from the brand-scoped tenant variables in
+> `src/tenants.config.ts`.** Never reuse a tenant's Zendesk credential for the
+> email service, or vice versa. They have different owners, different rotation
+> cadences, and different blast radii — a shared credential means rotating one
+> silently breaks the other.
+
+Adding an account is: append its key to `EMAIL_ACCOUNTS`, provision its four
+variables, restart. No code change.
+
+## Storage
+
+- Both secrets are provisioned as **ECS secrets** by DevOps.
+- Never committed. Never placed in a `.env` file inside the repo. Never written
+  into `.planning/`. Never included in a pull request in any form.
+- Neither secret exists in git in any form, in any branch, at any point in
+  history. If one ever lands there, treat it as disclosed: rotate immediately
+  using the procedures below, then clean up.
+
+## Rotation
+
+### Rotating the signing secret
+
+> **HAZARD — there is no overlap window.** The new secret applies to new
+> requests from the moment of the reset. Deliveries signed with the old secret
+> fail verification, the gateway answers **401**, and **Zendesk does not retry a
+> 401** — those events are lost outright, with no dead-letter and no replay.
+> A rotation during traffic silently drops inbound tickets on the floor.
+
+1. Rotate in a **quiet window** (outside the institution's service hours), and
+   tell whoever is on call.
+2. Reset:
+
+   ```bash
+   curl -sS -u "$ZD_AUTH" -X POST \
+     "https://$ZD_ADMIN_SUBDOMAIN.zendesk.com/api/v2/webhooks/$ZD_WEBHOOK_ID/signing_secret/reset" \
+     | jq -r '.signing_secret.secret'
+   ```
+
+3. Hand the new value to DevOps; update `EMAIL_<KEY>_ZENDESK_WEBHOOK_SECRET`.
+4. Redeploy or restart the service so the new value is loaded.
+5. Verify with a live check: create a ticket and confirm one successful
+   invocation (install step 7b).
+6. **Sweep** the rotation window for tickets that should have been split and
+   were not — anything created between the reset and the restart. Split them by
+   hand or re-trigger them.
+
+**Known limitation, deliberately not built:** zero-loss rotation would require
+the gateway to accept a second, previous secret per account (an
+`EMAIL_<KEY>_ZENDESK_WEBHOOK_SECRET_PREVIOUS` checked as a fallback during an
+overlap window). That is not implemented in v3.0. The quiet window plus the
+sweep is the accepted mitigation.
+
+### Rotating the API token
+
+Note that this procedure is the **opposite shape** to the signing secret: two
+API tokens are valid simultaneously, so this rotation genuinely **does** have an
+overlap window. Do not generalise the signing-secret hazard onto it — and do not
+generalise this one back the other way.
+
+1. **Mint the new token first**, on the same owner account, in Admin Center →
+   Apps and integrations → APIs → Zendesk API → Tokens. (Before 2026-10-27 —
+   after that date, no new tokens can be created at all.)
+2. Hand the value to DevOps; update `EMAIL_<KEY>_ZENDESK_API_TOKEN`.
+3. Redeploy or restart.
+4. Verify with the liveness check above — expect `200` from
+   `GET /api/v2/users/me.json`.
+5. **Only then delete the old token.** Both are valid until you do, so there is
+   no lost-traffic window; deleting first is the only way to create one.
+6. Record the new mint date and owner in the account checklist.
+
+If the owner is leaving the organisation, rotation is not enough — the token
+must be re-minted under a new owner, and the checklist updated with the new
+name, before their account is deactivated.
+
+## Gateway implementation notes (handoff to Phase 9)
+
+These are **requirements on the code**, not operator instructions. They are
+written here so Phase 9 does not have to rediscover them.
+
+### The static test secret must be rejected by literal denylist
+
+Zendesk signs `POST /api/v2/webhooks/test` requests with a public, static test
+secret:
+
+```
+dGhpc19zZWNyZXRfaXNfZm9yX3Rlc3Rpbmdfb25seQ==
+```
+
+It is 44 characters long, so it **passes** a `MIN_SECRET_LENGTH`-32 check while
+being documented publicly. SKEL-02's config validator must reject it by
+**literal denylist**, not by length. It is never a valid production value for
+`EMAIL_<KEY>_ZENDESK_WEBHOOK_SECRET`.
+
+This is the one item in this phase that becomes a code requirement.
+
+### Account resolution and signature verification are one gate
+
+- The **account key in the trigger payload** is the registry key — the same
+  string as `<KEY>` in the environment variables.
+- `x-zendesk-account-id` is a numeric Zendesk account id in a **different key
+  space**; it needs a numeric→key map before it could ever be the primary
+  selector.
+- **`X-Milli-Mala-Account` must never be the selector.** It is a custom header
+  an attacker can set at will; it is belt-and-braces context only.
+- Whichever field carries the account identity, it is **untrusted until that
+  account's HMAC verification passes**. So resolution and verification are a
+  single gate: unknown account, bad signature and stale timestamp all fail
+  closed with **one neutral 401** that reveals nothing about which accounts
+  exist (SKEL-01). A distinguishable "unknown account" response is an account
+  oracle.
+
+### Zendesk's retry behaviour
+
+| Condition | Zendesk's behaviour |
+| --- | --- |
+| Response timeout | 12-second timeout, retried 5× |
+| `409 Conflict` | retried 3× |
+| `429` / `503` | retried **only** when `Retry-After` is under 60 s |
+| `401 Unauthorized` | **never retried** |
+
+The last row is why the signing-secret rotation hazard above is a **data-loss**
+hazard rather than a latency blip, and why the gateway must not answer 401 for
+anything it could plausibly retry-succeed on.
