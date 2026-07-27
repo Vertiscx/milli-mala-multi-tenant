@@ -1,0 +1,30 @@
+{
+  "trigger": {
+    "title": "milli-mala - notify email gateway on ticket creation",
+    "description": "ZCONF-01. Fires the milli-mala email-inspection gateway on every created ticket so the gateway can decide whether the inbound mail addressed more than one institution. TAG EXEMPTION: current_tags not_includes split_ticket is the loop guard. Every ticket the gateway creates carries the split_ticket tag at creation time (SPLT-02, Phase 10), so without this condition each split would itself be inspected and split again - unbounded fan-out. The tag is also what makes every acknowledgement exception in this repo expressible at all; do not weaken or rename it without reading the README. DELIBERATELY NOT CHANNEL-CONDITIONED: no via_id or Channel is Email condition. Follow-up tickets arrive via System - ticket follow-up rather than mail and must still be inspected (SPLT-07). Channel discrimination happens inside the gateway, not here. PAYLOAD: the second element of the notification_webhook value is a JSON-encoded string, not a nested object. Inside it, {{ACCOUNT_KEY}} is a template variable substituted at apply time, while {{ticket.id}} is a Zendesk placeholder that must be left verbatim. The account literal is the same key as the <KEY> in the gateway's EMAIL_<KEY>_* environment variables - a mismatch produces a 401 and no other symptom. That literal is context, never proof of identity: it is untrusted until the webhook HMAC signature verifies.",
+    "active": true,
+    "conditions": {
+      "all": [
+        {
+          "field": "update_type",
+          "value": "Create"
+        },
+        {
+          "field": "current_tags",
+          "operator": "not_includes",
+          "value": "split_ticket"
+        }
+      ],
+      "any": []
+    },
+    "actions": [
+      {
+        "field": "notification_webhook",
+        "value": [
+          "{{WEBHOOK_ID}}",
+          "{\"ticket_id\": \"{{ticket.id}}\", \"account\": \"{{ACCOUNT_KEY}}\"}"
+        ]
+      }
+    ]
+  }
+}
