@@ -89,18 +89,43 @@ distinguishable from an unfinished one.
 | Automatically make a CCed agent a follower (`agent_email_ccs_become_followers`) | `on / off` |
 | Make email comments from CCed end users public (`email_comments_public`) | `on / off` |
 
-> **Blocklist gotcha — reach for this when someone reports "the gateway is lying
-> about who was CC'd".** A blocklisted address is stripped from `email_ccs` but
-> **stays in `original_recipients`**. The gateway derives TO by subtraction, so a
-> blocklisted CC gets filed under TO. The split itself is still created
-> correctly — every recipient is still handled — only the Icelandic `Til:` /
-> `Afrit:` grouping in the ticket body is wrong for that address.
+> **Blocklist gotcha — reach for this when someone reports a recipient missing
+> from the note.** A blocklisted address is stripped from `email_ccs` but
+> **stays in `original_recipients`**. Since the gateway builds its recipient set
+> from `original_recipients`, the address is still listed and the split is still
+> created — nothing is dropped. Record the blocklist contents anyway: it is the
+> difference between the two fields, and that difference is the first thing to
+> check when the two disagree.
+>
+> Record an empty blocklist as `(empty)` rather than leaving the row blank, so a
+> filled checklist is distinguishable from an unfinished one.
 
 ## 4. `email_ccs` shape re-verification
 
 Zendesk's `email_ccs` array is **mixed**: some entries are plain address strings
 and some are numeric user IDs. Confirm the shape on this account rather than
 assuming it.
+
+> **`email_ccs` is not the Cc header.** A controlled experiment on the reference
+> sandbox account on 2026-07-27 — headers known in advance, `To:` two support
+> addresses and `Cc:` one external address — put one of the **To** recipients
+> inside `email_ccs`. The array is "every recipient except the matched support
+> address", and the To/Cc distinction exists only in raw MIME headers Zendesk
+> never exposes.
+>
+> This is why the rows below record structure and do **not** ask you to certify
+> a To/Cc reconstruction: there is no reconstruction to certify. SPLT-04 was
+> revoked on this evidence and the splits' Icelandic note now carries one flat
+> `Móttakendur þessa erindis:` list rather than `Til:` / `Afrit:` groups.
+>
+> Two further traps in the same audit, both confirmed on that ticket:
+>
+> - **`via.source.to.address` is not necessarily the address that created the
+>   ticket.** On the test message it was the *other* To recipient. The
+>   receiving address is `ticket.recipient`, and that is what maps to the
+>   ticket's brand.
+> - **The matched address can itself appear in `email_ccs`.** Anything that
+>   treats the array as "other people" must subtract `ticket.recipient` first.
 
 1. Send one real multi-recipient test email to this account: **2 TO + 1 CC**,
    mixing a support address and an end-user address. Write down the exact TO and
@@ -120,21 +145,31 @@ assuming it.
 
    > **`original_recipients` is under `via.source.from`, not `.to`.** Fetching
    > `.via.source.to` alone — the obvious thing to do, since that is where
-   > `email_ccs` lives — returns half the data, and the missing half is the one
-   > the TO reconstruction subtracts from. `.to` carries the single support
-   > address that received the mail plus `email_ccs`; `.from` carries the
-   > sender and the full `original_recipients` list, **including the sender's
-   > own address**.
+   > `email_ccs` lives — returns half the data, and the missing half is the
+   > full recipient list. `.to` carries **one** support address plus
+   > `email_ccs`; `.from` carries the sender and the complete
+   > `original_recipients` list, **including the sender's own address**.
+   >
+   > Do not read the address in `.to` as "the address that received this
+   > mail" — see the trap above. `ticket.recipient` is that address.
 
 | Field | Value |
 | --- | --- |
 | `email_ccs` entries that are strings | `________` |
 | `email_ccs` entries that are numeric user IDs | `________` |
 | `original_recipients` entry count | `________` |
-| `CC = email_ccs (IDs resolved)` reproduces the real CC header | **PASS / FAIL** |
-| `TO = original_recipients − CC − sender` reproduces the real TO header | **PASS / FAIL** |
+| `original_recipients` includes the sender's own address | **yes / no** (expected: yes) |
+| `ticket.recipient` (the matched support address) appears inside `email_ccs` | **yes / no** |
+| `via.source.to.address` equals `ticket.recipient` | **yes / no** |
+| Every support address in `original_recipients` maps to a brand | **PASS / FAIL** |
 
 Record the raw **structure only** — no citizen addresses in this file.
+
+The last row is the one that gates a go-live: an unmappable support address is a
+**permanently skipped recipient** (SPLT-08 fails closed rather than guessing a
+brand). The two `yes / no` rows above it are not pass/fail — they are the
+account-specific facts that decide how the recipient set has to be derived, and
+both came out counter-intuitively on the reference account.
 
 ## 5. Support-address inventory
 
