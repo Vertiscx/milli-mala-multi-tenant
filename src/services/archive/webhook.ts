@@ -3,41 +3,19 @@
  * Requires nodejs_compat flag on Cloudflare Workers for node:crypto.
  */
 
-import { createHmac, timingSafeEqual } from 'node:crypto'
 import { createLogger } from '../../platform/logger.js'
+import { verifyWebhookSignature, isTimestampFresh } from '../../platform/webhookAuth.js'
 import { documentTicket } from './documentTicket.js'
 import type { HandlerResult, Logger } from '../../platform/types.js'
 import type { WebhookRequest } from './types.js'
 
 const logger: Logger = createLogger('webhook')
 
-const WEBHOOK_TIMESTAMP_TOLERANCE_MS = 5 * 60 * 1000 // 5 minutes
-
-/**
- * Verify Zendesk webhook HMAC-SHA256 signature.
- * Zendesk signs: timestamp + body with the shared secret.
- */
-export function verifyWebhookSignature(rawBody: string, timestamp: string, signature: string, secret: string): boolean {
-  if (!timestamp || !signature || !secret) return false
-  const sig = createHmac('sha256', secret)
-    .update(timestamp + rawBody)
-    .digest('base64')
-  try {
-    return timingSafeEqual(Buffer.from(signature), Buffer.from(sig))
-  } catch {
-    return false
-  }
-}
-
-/**
- * Check that the webhook timestamp is within an acceptable window.
- * Prevents replay attacks using captured valid webhooks.
- */
-export function isTimestampFresh(timestamp: string, toleranceMs: number = WEBHOOK_TIMESTAMP_TOLERANCE_MS): boolean {
-  const ts = Date.parse(timestamp)
-  if (isNaN(ts)) return false
-  return Math.abs(Date.now() - ts) <= toleranceMs
-}
+// Back-compat re-export for existing consumers that import these from here
+// (src/index.ts's cloud-function exports, tests/webhook.test.ts). The helpers
+// now live in platform/webhookAuth.ts; new services must import them from
+// there directly — services never import from a sibling service.
+export { verifyWebhookSignature, isTimestampFresh } from '../../platform/webhookAuth.js'
 
 /**
  * Core webhook handler. Accepts tenantConfig + docEndpoint, returns { status, body }.
