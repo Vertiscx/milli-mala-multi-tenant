@@ -53,12 +53,31 @@ describe('composeSplitNote', () => {
     expect(note.endsWith('\n')).toBe(false)
   })
 
-  it('round-trips every Icelandic character', () => {
+  it('round-trips the Icelandic characters in its own headings', () => {
     const note = composeSplitNote({ serviceAddresses: [A], endUserCcs: [CC] }, 1)
-    for (const ch of ['þ', 'ð', 'ö', 'í']) {
+    // ó and þ from the recipient heading, ð from the CC heading.
+    for (const ch of ['ó', 'þ', 'ð']) {
       expect(note).toContain(ch)
     }
     expect(note.slice(0, 26)).toBe('Móttakendur þessa erindis:')
+    expect(note).toContain('\nAfrit (almennir viðtakendur):\n')
+  })
+
+  it('passes caller-supplied Icelandic text through unmangled', () => {
+    // The composer must never normalise to ASCII, so a detail carrying the
+    // full special-character set has to survive verbatim.
+    const detail = 'þðæöáíóú'
+    expect(
+      composeOriginNote({ serviceAddresses: [A], endUserCcs: [] }, [], [
+        { address: B, reason: 'permanent_error', detail },
+      ])
+    ).toBe(
+      'Móttakendur þessa erindis:\n' +
+      `- ${A}\n` +
+      '\n' +
+      'Ekki tókst að stofna erindi fyrir:\n' +
+      `- ${B} (varanleg villa frá Zendesk: þðæöáíóú)`
+    )
   })
 
   it('carries no English heading and no To/Cc grouping', () => {
