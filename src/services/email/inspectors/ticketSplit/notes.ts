@@ -76,9 +76,9 @@ export interface CreatedSplit {
   address: string
 }
 
-const HEADING_RECIPIENTS = 'Móttakendur þessa erindis:'
-const HEADING_CCS = 'Afrit (almennir viðtakendur):'
-const HEADING_CREATED = 'Afrit erindis stofnuð:'
+const HEADING_RECIPIENTS = 'Þetta erindi var sent á fleiri en eitt þjónustunetfang í Zendesk:'
+const HEADING_CCS = 'Afrit sent á:'
+const HEADING_CREATED = 'Þetta erindi varð einnig til sem miði:'
 const HEADING_FAILED = 'Ekki tókst að stofna erindi fyrir:'
 const HEADING_ATTACHMENTS = 'Viðhengi sem fylgdu ekki með:'
 

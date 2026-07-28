@@ -212,12 +212,12 @@ describe('ZendeskClient split-path primitives', () => {
     it('PUTs a non-public comment to /tickets/{id}.json by default', async () => {
       mockJson({ ticket: { id: 171 } })
 
-      await client.addTicketComment(171, 'Móttakendur þessa erindis:')
+      await client.addTicketComment(171, 'Þetta erindi var sent á fleiri en eitt þjónustunetfang í Zendesk:')
 
       expect(urlArg()).toBe(`${BASE}/tickets/171.json`)
       expect(initArg().method).toBe('PUT')
       expect(bodyArg()).toEqual({
-        ticket: { comment: { body: 'Móttakendur þessa erindis:', public: false } },
+        ticket: { comment: { body: 'Þetta erindi var sent á fleiri en eitt þjónustunetfang í Zendesk:', public: false } },
       })
     })
 

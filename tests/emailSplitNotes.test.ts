@@ -21,7 +21,7 @@ const CC = 'borgari@borgari.test'
 describe('composeSplitNote', () => {
   it('composes the recipient list and the origin reference, byte for byte', () => {
     expect(composeSplitNote({ serviceAddresses: [A, B], endUserCcs: [] }, 171)).toBe(
-      'Móttakendur þessa erindis:\n' +
+      'Þetta erindi var sent á fleiri en eitt þjónustunetfang í Zendesk:\n' +
       `- ${A}\n` +
       `- ${B}\n` +
       '\n' +
@@ -31,11 +31,11 @@ describe('composeSplitNote', () => {
 
   it('inserts the CC block between the recipient list and the origin reference', () => {
     expect(composeSplitNote({ serviceAddresses: [A, B], endUserCcs: [CC] }, 171)).toBe(
-      'Móttakendur þessa erindis:\n' +
+      'Þetta erindi var sent á fleiri en eitt þjónustunetfang í Zendesk:\n' +
       `- ${A}\n` +
       `- ${B}\n` +
       '\n' +
-      'Afrit (almennir viðtakendur):\n' +
+      'Afrit sent á:\n' +
       `- ${CC}\n` +
       '\n' +
       'Upprunalegt erindi: #171'
@@ -44,8 +44,8 @@ describe('composeSplitNote', () => {
 
   it('emits no CC heading and no extra blank line when endUserCcs is empty', () => {
     const note = composeSplitNote({ serviceAddresses: [A], endUserCcs: [] }, 9)
-    expect(note).toBe(`Móttakendur þessa erindis:\n- ${A}\n\nUpprunalegt erindi: #9`)
-    expect(note).not.toContain('Afrit (almennir viðtakendur):')
+    expect(note).toBe(`Þetta erindi var sent á fleiri en eitt þjónustunetfang í Zendesk:\n- ${A}\n\nUpprunalegt erindi: #9`)
+    expect(note).not.toContain('Afrit sent á:')
     expect(note).not.toContain('\n\n\n')
   })
 
@@ -56,12 +56,14 @@ describe('composeSplitNote', () => {
 
   it('round-trips the Icelandic characters in its own headings', () => {
     const note = composeSplitNote({ serviceAddresses: [A], endUserCcs: [CC] }, 1)
-    // ó and þ from the recipient heading, ð from the CC heading.
-    for (const ch of ['ó', 'þ', 'ð']) {
+    // ó, þ and í all come from the recipient heading ("þjónustunetfang í Zendesk").
+    // ð left the headings with the 2026-07-28 rewording; it is still covered by
+    // the failure-detail round-trip case below.
+    for (const ch of ['ó', 'þ', 'í']) {
       expect(note).toContain(ch)
     }
-    expect(note.slice(0, 26)).toBe('Móttakendur þessa erindis:')
-    expect(note).toContain('\nAfrit (almennir viðtakendur):\n')
+    expect(note.slice(0, 65)).toBe('Þetta erindi var sent á fleiri en eitt þjónustunetfang í Zendesk:')
+    expect(note).toContain('\nAfrit sent á:\n')
   })
 
   it('passes caller-supplied Icelandic text through unmangled', () => {
@@ -73,7 +75,7 @@ describe('composeSplitNote', () => {
         { address: B, reason: 'permanent_error', detail },
       ])
     ).toBe(
-      'Móttakendur þessa erindis:\n' +
+      'Þetta erindi var sent á fleiri en eitt þjónustunetfang í Zendesk:\n' +
       `- ${A}\n` +
       '\n' +
       'Ekki tókst að stofna erindi fyrir:\n' +
@@ -99,11 +101,11 @@ describe('composeOriginNote', () => {
         []
       )
     ).toBe(
-      'Móttakendur þessa erindis:\n' +
+      'Þetta erindi var sent á fleiri en eitt þjónustunetfang í Zendesk:\n' +
       `- ${A}\n` +
       `- ${B}\n` +
       '\n' +
-      'Afrit erindis stofnuð:\n' +
+      'Þetta erindi varð einnig til sem miði:\n' +
       `- #900 (${B})`
     )
   })
@@ -116,13 +118,13 @@ describe('composeOriginNote', () => {
         []
       )
     ).toBe(
-      'Móttakendur þessa erindis:\n' +
+      'Þetta erindi var sent á fleiri en eitt þjónustunetfang í Zendesk:\n' +
       `- ${A}\n` +
       '\n' +
-      'Afrit (almennir viðtakendur):\n' +
+      'Afrit sent á:\n' +
       `- ${CC}\n` +
       '\n' +
-      'Afrit erindis stofnuð:\n' +
+      'Þetta erindi varð einnig til sem miði:\n' +
       `- #900 (${B})`
     )
   })
@@ -135,11 +137,11 @@ describe('composeOriginNote', () => {
         [{ address: B, reason: 'brand_unresolved' }]
       )
     ).toBe(
-      'Móttakendur þessa erindis:\n' +
+      'Þetta erindi var sent á fleiri en eitt þjónustunetfang í Zendesk:\n' +
       `- ${A}\n` +
       `- ${B}\n` +
       '\n' +
-      'Afrit erindis stofnuð:\n' +
+      'Þetta erindi varð einnig til sem miði:\n' +
       `- #900 (${A})\n` +
       '\n' +
       'Ekki tókst að stofna erindi fyrir:\n' +
@@ -155,7 +157,7 @@ describe('composeOriginNote', () => {
         [{ address: B, reason: 'permanent_error', detail: 'HTTP 422' }]
       )
     ).toBe(
-      'Móttakendur þessa erindis:\n' +
+      'Þetta erindi var sent á fleiri en eitt þjónustunetfang í Zendesk:\n' +
       `- ${A}\n` +
       '\n' +
       'Ekki tókst að stofna erindi fyrir:\n' +
@@ -163,20 +165,20 @@ describe('composeOriginNote', () => {
     )
   })
 
-  it('emits no "Afrit erindis stofnuð:" heading when nothing was created', () => {
+  it('emits no "Þetta erindi varð einnig til sem miði:" heading when nothing was created', () => {
     const note = composeOriginNote(
       { serviceAddresses: [A], endUserCcs: [] },
       [],
       [{ address: B, reason: 'fanout_capped' }]
     )
     expect(note).toBe(
-      'Móttakendur þessa erindis:\n' +
+      'Þetta erindi var sent á fleiri en eitt þjónustunetfang í Zendesk:\n' +
       `- ${A}\n` +
       '\n' +
       'Ekki tókst að stofna erindi fyrir:\n' +
       `- ${B} (fjöldatakmörkum náð)`
     )
-    expect(note).not.toContain('Afrit erindis stofnuð:')
+    expect(note).not.toContain('Þetta erindi varð einnig til sem miði:')
   })
 
   it('carries no origin reference — it is on the split note only', () => {
@@ -231,11 +233,11 @@ describe('the viðhengi block (Phase 11)', () => {
     const args = [{ serviceAddresses: [A, B], endUserCcs: [CC] }, 171] as const
     expect(composeSplitNote(...args, [])).toBe(composeSplitNote(...args))
     expect(composeSplitNote(...args)).toBe(
-      'Móttakendur þessa erindis:\n' +
+      'Þetta erindi var sent á fleiri en eitt þjónustunetfang í Zendesk:\n' +
       `- ${A}\n` +
       `- ${B}\n` +
       '\n' +
-      'Afrit (almennir viðtakendur):\n' +
+      'Afrit sent á:\n' +
       `- ${CC}\n` +
       '\n' +
       'Upprunalegt erindi: #171'
@@ -255,7 +257,7 @@ describe('the viðhengi block (Phase 11)', () => {
     expect(
       composeSplitNote({ serviceAddresses: [A], endUserCcs: [] }, 171, [capped, failedFile])
     ).toBe(
-      'Móttakendur þessa erindis:\n' +
+      'Þetta erindi var sent á fleiri en eitt þjónustunetfang í Zendesk:\n' +
       `- ${A}\n` +
       '\n' +
       'Viðhengi sem fylgdu ekki með:\n' +
@@ -272,7 +274,7 @@ describe('the viðhengi block (Phase 11)', () => {
         { filename: 'stórt.pdf', reason: 'attachment_failed', detail: 'download status 404' },
       ])
     ).toBe(
-      'Móttakendur þessa erindis:\n' +
+      'Þetta erindi var sent á fleiri en eitt þjónustunetfang í Zendesk:\n' +
       `- ${A}\n` +
       '\n' +
       'Viðhengi sem fylgdu ekki með:\n' +
@@ -291,11 +293,11 @@ describe('the viðhengi block (Phase 11)', () => {
         [capped]
       )
     ).toBe(
-      'Móttakendur þessa erindis:\n' +
+      'Þetta erindi var sent á fleiri en eitt þjónustunetfang í Zendesk:\n' +
       `- ${A}\n` +
       `- ${B}\n` +
       '\n' +
-      'Afrit erindis stofnuð:\n' +
+      'Þetta erindi varð einnig til sem miði:\n' +
       `- #900 (${B})\n` +
       '\n' +
       'Ekki tókst að stofna erindi fyrir:\n' +

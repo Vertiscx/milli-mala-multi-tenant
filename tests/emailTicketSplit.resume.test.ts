@@ -513,7 +513,7 @@ describe('crash between split 2 and split 3, then a redelivery (SPLT-05, SPLT-06
     for (const split of fake.splits.values()) {
       expect(notes[0]).toContain(`#${split.id} (${split.recipient})`)
     }
-    expect(notes[0]).toContain('Afrit erindis stofnuð:')
+    expect(notes[0]).toContain('Þetta erindi varð einnig til sem miði:')
   })
 
   it('a third delivery after completion is no_action already_split with zero writes', async () => {

@@ -68,7 +68,7 @@ const lower = (a: string): string => a.toLowerCase()
  * origin note only if it MATCHED, which by construction it cannot.
  *
  * SPLT-03's intent is met by the two things the note does say: the flat
- * `Móttakendur þessa erindis:` list names every address we acted on, and the
+ * `Þetta erindi var sent á fleiri en eitt þjónustunetfang í Zendesk:` list names every address we acted on, and the
  * failure block names every address we could not create. Phase 12's live
  * validation is where a real two-account instance confirms the reading.
  */
@@ -286,7 +286,7 @@ describe('a gateway invocation writes only into the account that authenticated i
     // It is not named as "another of our accounts" either — see
     // CROSS_ACCOUNT_NOTE_SEMANTICS above for why that is the correct reading.
     expect(CROSS_ACCOUNT_NOTE_SEMANTICS).toBe(true)
-    expect(originNote(calls, TICKET)).toContain('Móttakendur þessa erindis:')
+    expect(originNote(calls, TICKET)).toContain('Þetta erindi var sent á fleiri en eitt þjónustunetfang í Zendesk:')
   })
 })
 
@@ -335,7 +335,7 @@ describe('brand resolution fails closed', () => {
     // Each address, each with its OWN label.
     expect(note).toContain(`${lower(UNMAPPED_SUPPORT)} (vörumerki fannst ekki)`)
     expect(note).toContain(`${lower(SUPPORT_B)} (varanleg villa frá Zendesk: 422)`)
-    expect(note).not.toContain('Afrit erindis stofnuð:')
+    expect(note).not.toContain('Þetta erindi varð einnig til sem miði:')
     // The run FINISHED. A redelivery must not repeat two doomed creates.
     const tags = calls.filter(c => c.method === 'addTicketTags')
     expect(tags).toHaveLength(1)

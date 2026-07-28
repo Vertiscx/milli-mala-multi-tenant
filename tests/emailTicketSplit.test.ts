@@ -344,10 +344,10 @@ describe('run — recipients in the note', () => {
 
     expect(countOf(calls, 'getUsersMany')).toBe(1)
     const note = calls.find(c => c.method === 'addTicketComment')!.args[1] as string
-    expect(note).toContain('Móttakendur þessa erindis:')
+    expect(note).toContain('Þetta erindi var sent á fleiri en eitt þjónustunetfang í Zendesk:')
     expect(note).toContain(lower(SUPPORT_A))
     expect(note).toContain(lower(SUPPORT_B))
-    expect(note).toContain('Afrit (almennir viðtakendur):')
+    expect(note).toContain('Afrit sent á:')
     expect(note).toContain('annar@borgari.test')
   })
 
@@ -362,7 +362,7 @@ describe('run — recipients in the note', () => {
     expect(result.outcome).toBe('completed')
     expect(countOf(calls, 'createTicket')).toBe(1)
     const note = calls.find(c => c.method === 'addTicketComment')!.args[1] as string
-    expect(note).not.toContain('Afrit (almennir viðtakendur):')
+    expect(note).not.toContain('Afrit sent á:')
   })
 
   it('posts the note on each created split and once on the original', async () => {
@@ -378,7 +378,7 @@ describe('run — recipients in the note', () => {
     expect(notes).toHaveLength(3)
     expect(notes.slice(0, 2).map(n => n.args[0])).toEqual([9000, 9001])
     expect(notes[2].args[0]).toBe(TICKET_ID)
-    expect(notes[2].args[1] as string).toContain('Afrit erindis stofnuð:')
+    expect(notes[2].args[1] as string).toContain('Þetta erindi varð einnig til sem miði:')
   })
 })
 
