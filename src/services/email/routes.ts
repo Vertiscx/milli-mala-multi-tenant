@@ -6,23 +6,31 @@
 import type { UnresolvedRoute } from '../../platform/http/routes.js'
 import { handleEmailEvent } from './handler.js'
 import { SupportAddressCache } from './addressCache.js'
+import { clientForAccount } from './accounts.js'
+import type { EmailAccountConfig } from './types.js'
+import type { SupportAddress } from './addressCache.js'
 import type { EmailRouteDeps } from './types.js'
 
 /**
- * The default support-address loader: a LOUD placeholder.
+ * The default support-address loader: the live per-account listing.
  *
- * It throws rather than returning an empty array on purpose. An empty-array
- * stub would make every ticket look single-recipient the moment an inspector
- * consulted the cache, silently no-opping the whole feature — the same failure
- * mode as the donor's `.enabled` filter, arrived at from the other direction
- * (T-09-17). A throw is loud, and nothing in Phase 9 calls it: the cache is
- * built here so the Phase 10 splitter finds it already injected.
+ * One client per account, built through the `clientForAccount` auth seam, so
+ * one account's listing can never answer another account's lookup.
+ *
+ * An empty result is still never acceptable — it would make every ticket look
+ * single-recipient the moment an inspector consulted the cache, silently
+ * no-opping the whole feature (T-09-17, the same failure mode as the donor's
+ * `.enabled` filter arrived at from the other direction). The loudness now
+ * lives one level down, in `listRecipientAddresses`, which throws rather than
+ * returning `[]`. This function deliberately adds no fallback that would
+ * swallow it.
+ *
+ * Still a named export, as Phase 9 made it: the real default has to be
+ * testable, not a lookalike.
  */
-export const DEFAULT_SUPPORT_ADDRESS_LOADER = async (): Promise<never> => {
-  throw new Error(
-    'support-address loader not wired: the Zendesk recipient-address listing lands in Phase 10'
-  )
-}
+export const DEFAULT_SUPPORT_ADDRESS_LOADER = async (
+  account: EmailAccountConfig
+): Promise<SupportAddress[]> => clientForAccount(account).listRecipientAddresses()
 
 /**
  * `resolve: 'none'` — the email service is keyed on its own account registry,

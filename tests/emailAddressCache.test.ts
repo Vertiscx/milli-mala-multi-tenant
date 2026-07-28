@@ -178,6 +178,7 @@ describe('SupportAddressCache — no address is filtered out', () => {
 
 describe('createEmailRoutes — the default loader performs the live listing (T-09-17)', () => {
   it('calls listRecipientAddresses on the client for that account and returns it unchanged', async () => {
+    vi.mocked(clientForAccount).mockClear()
     const listRecipientAddresses = vi.fn(async () => ADDRESSES_A)
     vi.mocked(clientForAccount).mockImplementationOnce(
       () => ({ listRecipientAddresses }) as unknown as ZendeskClient
@@ -189,6 +190,7 @@ describe('createEmailRoutes — the default loader performs the live listing (T-
   })
 
   it('is per-account: two accounts build two different clients', async () => {
+    vi.mocked(clientForAccount).mockClear()
     const clientA = { listRecipientAddresses: vi.fn(async () => ADDRESSES_A) }
     const clientB = { listRecipientAddresses: vi.fn(async () => ADDRESSES_B) }
     vi.mocked(clientForAccount)
