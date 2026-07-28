@@ -458,6 +458,14 @@ Record the observed From name and the decision in the checklist either way. It
 is not an install failure on a staging account; it is unfinished business on a
 production one.
 
+**Remedy confirmed empirically, 2026-07-28, on the reference sandbox account:**
+turning personalized replies **off** and creating a fresh split-shaped ticket
+produced an acknowledgement whose From line was the **brand name** — exactly one
+acknowledgement, correct sender. The setting was left off on the reference
+account and is now part of its recorded configuration. The verification is one
+API call and one test ticket; repeat it per account after changing the setting
+rather than assuming the account behaves the same.
+
 ### Record the decision
 
 ```
