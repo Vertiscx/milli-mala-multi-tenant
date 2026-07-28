@@ -146,8 +146,18 @@ export async function buildEmailContext(args: EmailContextArgs): Promise<EmailCo
  * sets in this phase, and Phase 10 filters them against the account's support
  * addresses before writing anything.
  */
-export async function resolveCcUserAddresses(ctx: EmailContext): Promise<string[]> {
+export async function resolveCcUserAddresses(
+  ctx: EmailContext,
+  opts: { timeoutMs?: number } = {}
+): Promise<string[]> {
   if (ctx.ccUserIds.length === 0) return []
-  const users = await ctx.zendesk.getUsersMany([...ctx.ccUserIds])
+  // The no-timeout call is issued with its ORIGINAL argument list rather than a
+  // trailing `{}`: `timeoutMs` is an opt-in for the split path, and every
+  // pre-existing caller must keep handing `fetchWithTimeout` `undefined` so
+  // REQUEST_TIMEOUT_MS stays in force unchanged.
+  const users =
+    opts.timeoutMs === undefined
+      ? await ctx.zendesk.getUsersMany([...ctx.ccUserIds])
+      : await ctx.zendesk.getUsersMany([...ctx.ccUserIds], opts)
   return normalizeAddresses(users.map(u => u.email).filter((e): e is string => typeof e === 'string'))
 }

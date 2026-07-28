@@ -85,13 +85,15 @@ export class ZendeskClient {
     )
   }
 
-  async getTicket(ticketId: number): Promise<ZendeskTicket> {
-    const data = await this.request(`/tickets/${ticketId}.json`)
+  /** `timeoutMs` is optional and additive — see the comment on `request`. */
+  async getTicket(ticketId: number, opts: { timeoutMs?: number } = {}): Promise<ZendeskTicket> {
+    const data = await this.request(`/tickets/${ticketId}.json`, opts.timeoutMs)
     return data.ticket as ZendeskTicket
   }
 
-  async getTicketComments(ticketId: number): Promise<ZendeskComment[]> {
-    const data = await this.request(`/tickets/${ticketId}/comments.json`)
+  /** `timeoutMs` is optional and additive — see the comment on `request`. */
+  async getTicketComments(ticketId: number, opts: { timeoutMs?: number } = {}): Promise<ZendeskComment[]> {
+    const data = await this.request(`/tickets/${ticketId}/comments.json`, opts.timeoutMs)
     return (data.comments as ZendeskComment[]) || []
   }
 
