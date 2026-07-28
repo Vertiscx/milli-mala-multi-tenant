@@ -1,0 +1,151 @@
+/**
+ * Create-audit fixtures modelled on the d3v-vertis probe payloads
+ * (tickets 168/169, and the ticket-171 experiment that corrected the
+ * TO/CC reading). Every fixture below encodes one observed shape — none of
+ * them is invented from the API reference.
+ *
+ * Addresses are synthetic `.test` domains. No real citizen or institution
+ * address appears in this repo.
+ */
+
+import type { ZendeskAudit } from '../../src/platform/types.js'
+
+/** The citizen who sent the mail. Appears in `original_recipients` too. */
+export const SENDER = 'Borgari@borgari.test'
+
+/** The two support addresses the citizen put on one mail (probe: ticket 168). */
+export const SUPPORT_A = 'thjonusta@stofnun.test'
+export const SUPPORT_B = 'Annad@stofnun.test'
+
+/** A support address that arrived as a raw STRING inside `email_ccs`. */
+export const CC_SUPPORT = 'afrit@stofnun.test'
+
+/** An end-user CC, which Zendesk reports as a numeric user id, not an address. */
+export const CC_USER_ID = 90210
+
+/**
+ * Probe observation (ticket 168 / 171): one mail addressed to two support
+ * addresses produces `original_recipients` containing BOTH of them plus the
+ * sender's own address, in the order the mail carried them; `email_ccs` is a
+ * MIXED array of "every recipient except the receiving address" — one raw
+ * string here, one numeric end-user id — and it is NOT the CC header.
+ *
+ * `via.source.to.address` is set to the OTHER support address on purpose:
+ * on ticket 171 this field held a recipient that was not the receiving
+ * address, which is why the context treats it as informational only.
+ */
+export const auditMultiRecipient: ZendeskAudit = {
+  id: 5001,
+  ticket_id: 171,
+  created_at: '2026-07-27T09:00:00Z',
+  via: {
+    // Documented channel value is `mail` — NOT `email`. Both donor
+    // implementations filter on the wrong string.
+    channel: 'mail',
+    source: {
+      from: {
+        address: SENDER,
+        name: 'Borgari Borgarason',
+        original_recipients: [SENDER, SUPPORT_A, SUPPORT_B],
+      },
+      to: {
+        address: SUPPORT_B,
+        name: 'Stofnun',
+        email_ccs: [CC_SUPPORT, CC_USER_ID],
+      },
+    },
+  },
+}
+
+/**
+ * Probe observation: the ordinary 99% case — one recipient, nothing to split.
+ * Structurally distinct from an audit that has not materialised yet.
+ */
+export const auditSingleRecipient: ZendeskAudit = {
+  id: 5002,
+  ticket_id: 172,
+  created_at: '2026-07-27T09:05:00Z',
+  via: {
+    channel: 'mail',
+    source: {
+      from: { address: SENDER, original_recipients: [SUPPORT_A] },
+      to: { address: SUPPORT_A, email_ccs: [] },
+    },
+  },
+}
+
+/**
+ * Probe observation: a web-form / API ticket. The Create audit exists and is
+ * complete — there is simply no mail envelope on it. Answering this 200 is
+ * correct; answering it 409 would make Zendesk redeliver forever.
+ */
+export const auditNoEmailSource: ZendeskAudit = {
+  id: 5003,
+  ticket_id: 173,
+  created_at: '2026-07-27T09:10:00Z',
+  via: {
+    channel: 'web',
+    source: { to: { address: SUPPORT_A } },
+  },
+}
+
+/**
+ * Probe observation (the SPLT-07 shape): a FOLLOW-UP ticket. Its ticket-level
+ * `via` is the follow-up envelope and carries no `original_recipients`; the
+ * mail envelope sits on an INNER `events[]` entry. Treating this as
+ * "not an email ticket" would answer 200 and permanently consume the event.
+ */
+export const auditFollowUpInnerEvent: ZendeskAudit = {
+  id: 5004,
+  ticket_id: 174,
+  created_at: '2026-07-27T09:15:00Z',
+  via: {
+    channel: 'follow_up',
+    source: { to: { address: SUPPORT_A } },
+  },
+  events: [
+    { id: 1, type: 'Create', field_name: 'subject' },
+    {
+      id: 2,
+      type: 'Comment',
+      via: {
+        channel: 'mail',
+        source: {
+          from: { address: SENDER, original_recipients: [SUPPORT_A, SUPPORT_B] },
+          to: { address: SUPPORT_A, email_ccs: [CC_USER_ID] },
+        },
+      },
+    },
+  ],
+}
+
+/**
+ * Both levels carry an envelope. The audit's OWN via wins — the inner-event
+ * walk is a fallback, never an override.
+ */
+export const auditBothEnvelopes: ZendeskAudit = {
+  id: 5005,
+  ticket_id: 175,
+  created_at: '2026-07-27T09:20:00Z',
+  via: {
+    channel: 'mail',
+    source: { from: { address: SENDER, original_recipients: [SUPPORT_A] } },
+  },
+  events: [
+    {
+      id: 1,
+      via: {
+        channel: 'mail',
+        source: { from: { address: SENDER, original_recipients: [CC_SUPPORT] } },
+      },
+    },
+  ],
+}
+
+/**
+ * The audit race: Zendesk fires the trigger before the Create audit is
+ * queryable, so the audits array comes back EMPTY. This is not "no
+ * recipients" — conflating the two is the silent-drop bug this phase exists
+ * to prevent.
+ */
+export const auditsEmpty: ZendeskAudit[] = []
