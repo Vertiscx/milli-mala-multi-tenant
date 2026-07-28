@@ -209,3 +209,37 @@ Only after both runs does new-service work (A/B/C) begin, each as its own
 > service, or at the next infrastructure conversation with DI, propose durable
 > audit storage (database or object storage). Until then, this remains the top
 > operational risk.
+
+## 10. Amendment (2026-07-28) — services A and B become one `email` service
+
+The design above planned two independent services: **A (ticket-split)** and
+**B (forward-note)**. Building the Phase 9 skeleton showed that split cannot
+survive contact with Zendesk, so it is amended here.
+
+**Two services cannot own one webhook route.** Both A and B are driven by the
+same event — a new inbound email ticket — delivered by one Zendesk trigger to
+one URL, signed once. Splitting them into two services would mean either two
+triggers per account (double the delivery, double the audit fetch, and two
+ways for the same event to be answered differently) or one route that
+dispatches into a sibling service, which the platform's boundary rule forbids.
+
+**The shape that ships instead** is one account-keyed `email` service with an
+**inspector seam**: an ordered registry of inspectors, each an independent
+reading of the same `EmailContext`, dispatched sequentially, with per-inspector
+error isolation and one aggregated outcome. The ticket-splitter (former service
+A) becomes the first inspector in Phase 10; the forward-note behaviour (former
+service B) becomes a second inspector later. Adding a reading is registering an
+inspector, not deploying a service — which is what the two-service design was
+actually trying to buy.
+
+**Two further deviations from the platform defaults, both deliberate:**
+
+1. **`resolve: 'none'`.** Email routes carry a resolution discriminator that
+   tells the platform to skip tenant resolution entirely. The email service is
+   keyed on its own `EMAIL_ACCOUNTS` registry, not on `brand_id`, so it never
+   receives tenant credentials and never touches `tenants.config.ts`.
+2. **Node path only.** The email service is registered by the Node entry point
+   and is absent from the Cloudflare Worker build, which continues to dispatch
+   the archive routes exclusively. Production for this work is AWS ECS.
+
+Nothing in sections 1–9 changes for the archive service.

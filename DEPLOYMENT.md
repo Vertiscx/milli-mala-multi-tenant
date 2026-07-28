@@ -12,6 +12,7 @@ Deployment guide for milli-mala, the multi-tenant Zendesk-to-archive gateway. Ea
 - [Option 3: Kubernetes](#option-3-kubernetes)
 - [Option 4: Node.js on Server](#option-4-nodejs-on-server)
 - [Tenant Configuration](#tenant-configuration)
+- [Email Service Configuration](#email-service-configuration)
 - [Zendesk Setup](#zendesk-setup)
 - [Testing Your Deployment](#testing-your-deployment)
 - [Updating](#updating)
@@ -404,6 +405,46 @@ These are not per-tenant — they configure the service itself:
 | `AUDIT_DIR` | No | `./audit-data` | Audit log directory (Docker/Node.js only) |
 
 Tenant secrets (Zendesk, archive systems, Málaskrá) are also environment variables — see [`.env.example`](.env.example) for the full list. They are required at startup; missing values cause the container to fail fast.
+
+---
+
+## Email Service Configuration
+
+The email-inspector service (`POST /v1/email-events`) is configured separately from the
+archive tenants, because it is keyed on its own **account registry** rather than on
+`brand_id`. It reads no tenant config and receives no tenant credentials.
+
+> **Node / Docker / Kubernetes only.** The email service is deliberately absent from the
+> Cloudflare Worker build — the Worker dispatches the archive routes only, so
+> `/v1/email-events` does not exist there. Production for this milestone is the Node/ECS path.
+
+| Variable | Required | Description |
+|---|---|---|
+| `EMAIL_ACCOUNTS` | No | Comma-separated list of operator-chosen account keys, e.g. `acct-a,acct-b`. Unset (or empty) means the email service is not deployed on this container: `/v1/email-events` returns 404 and nothing else changes. |
+| `EMAIL_<KEY>_ZENDESK_SUBDOMAIN` | Yes, per listed key | Zendesk subdomain for that account |
+| `EMAIL_<KEY>_ZENDESK_EMAIL` | Yes, per listed key | Agent email used with the API token |
+| `EMAIL_<KEY>_ZENDESK_API_TOKEN` | Yes, per listed key | Zendesk API token (≥ 32 characters) |
+| `EMAIL_<KEY>_ZENDESK_WEBHOOK_SECRET` | Yes, per listed key | HMAC secret for that account's webhook (≥ 32 characters) |
+| `EMAIL_<KEY>_NAME` | No | Display name; defaults to the key |
+| `EMAIL_<KEY>_AUTH_TYPE` | No | Defaults to `api_token`, the only type supported today |
+
+`<KEY>` is the account key uppercased with every non-alphanumeric character replaced by an
+underscore, so the key `foo-bar` reads `EMAIL_FOO_BAR_*`. Account keys are operator-chosen
+and appear nowhere in the source — the email service knows no account identity at build time.
+
+**Boot-time strictness.** Once a key is listed, every value for it is validated at startup and
+a failure crashes the container: missing fields, an invalid subdomain, a secret under 32
+characters, Zendesk's publicly published static webhook test secret, or an API token, webhook
+secret or subdomain shared between two accounts (two accounts are two separate Zendesk
+instances, so sharing is always a copy-paste error).
+
+**Route behaviour.** The trigger must send the account key in the **payload** field `account` —
+the HMAC covers the payload, so a header could never safely select which secret is used. Every
+authentication failure gets one identical, constant-work `401`. Responses follow the retry
+contract: `409` when the ticket's Create audit has not materialised yet (Zendesk redelivers),
+`503` with a `Retry-After` under sixty seconds when the upstream is rate limiting, `200` when
+there is nothing to do. An internal-error status is structurally unreachable, because Zendesk
+does not retry one.
 
 ---
 

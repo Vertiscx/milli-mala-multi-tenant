@@ -104,6 +104,7 @@ The webhook endpoint also requires Zendesk HMAC signature headers. The attachmen
 | `POST` | `/v1/webhook` | Zendesk HMAC | Generates PDF from ticket and uploads to archive system |
 | `POST` | `/v1/cases` | `X-Api-Key` header | Synchronous manual documentation: create a case and/or document an existing one (called by Málaskrá) |
 | `POST` | `/v1/attachments` | `X-Api-Key` header | Forwards ticket attachments to archive system (called by Malaskra) |
+| `POST` | `/v1/email-events` | Zendesk HMAC (per email account) | Email-inspector service — inspects an inbound email ticket per account. Registered only when `EMAIL_ACCOUNTS` is set, and only on the Node path |
 | `GET` | `/v1/health` | None | Health check |
 | `GET` | `/v1/audit` | Bearer token | Query audit log entries |
 

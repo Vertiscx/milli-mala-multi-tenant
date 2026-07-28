@@ -11,6 +11,7 @@ import type { ZendeskClient } from '../../platform/zendesk.js'
 import type { EmailAccountStore } from './accounts.js'
 // Type-only, so no runtime import cycle exists: this module emits no JS.
 import type { Inspector } from './inspectors/index.js'
+import type { SupportAddressCache } from './addressCache.js'
 
 /**
  * How the gateway authenticates to an account's Zendesk instance.
@@ -49,6 +50,12 @@ export interface EmailRouteDeps {
   zendeskFactory?: (account: EmailAccountConfig) => ZendeskClient
   /** Defaults to a timers-based sleep; injected so tests assert the retry ladder. */
   sleep?: (ms: number) => Promise<void>
+  /**
+   * The per-account support-address cache. Injected, never imported as a
+   * singleton — see `addressCache.ts`. `createEmailRoutes` builds one when the
+   * caller does not supply it; the Phase 10 splitter reads it from here.
+   */
+  addressCache?: SupportAddressCache
 }
 
 /**
