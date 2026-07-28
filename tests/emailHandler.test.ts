@@ -11,7 +11,18 @@ import {
   SIGNATURE_TIMESTAMP_HEADER,
 } from '../src/platform/webhookAuth.js'
 import type { EmailAccountConfig } from '../src/services/email/types.js'
+import type { ZendeskClient } from '../src/platform/zendesk.js'
 import type { Logger } from '../src/platform/types.js'
+import { auditSingleRecipient } from './fixtures/emailAudits.js'
+
+// From 09-03 the verified path builds an EmailContext, which costs one audit
+// call. These tests are about auth, validation and wiring — never about
+// Zendesk — so the client is injected and no test in this file touches the
+// network. Omitting it would make the happy-path cases depend on DNS.
+const zendeskFactory = () => ({
+  getTicketAudits: async () => [auditSingleRecipient],
+  getUsersMany: async () => [],
+}) as unknown as ZendeskClient
 
 // SYNTHETIC, TEST-ONLY credentials — never real secrets, and different per
 // account so a cross-account signature test cannot pass by accident.
@@ -73,14 +84,14 @@ describe('handleEmailEvent — happy path', () => {
   it('returns 200 with an empty inspector-result array for a signed, fresh request', async () => {
     const store = makeStore()
     const req = makeRequest({ account: 'acct-a', ticket_id: 4321 })
-    const res = await handleEmailEvent(req, { store })
+    const res = await handleEmailEvent(req, { store, zendeskFactory })
     expect(res).toEqual({ status: 200, body: { ok: true, results: [] } })
   })
 
   it('accepts a numeric-string ticket_id', async () => {
     const res = await handleEmailEvent(
       makeRequest({ account: 'acct-a', ticket_id: '4321' }),
-      { store: makeStore() }
+      { store: makeStore(), zendeskFactory }
     )
     expect(res.status).toBe(200)
   })
@@ -88,7 +99,7 @@ describe('handleEmailEvent — happy path', () => {
   it('resolves the second account against its own secret', async () => {
     const res = await handleEmailEvent(
       makeRequest({ account: 'acct-b', ticket_id: 1 }, { secret: SECRET_B }),
-      { store: makeStore() }
+      { store: makeStore(), zendeskFactory }
     )
     expect(res.status).toBe(200)
   })
@@ -196,7 +207,7 @@ describe('handleEmailEvent — ticket_id validation', () => {
 describe('handleEmailEvent — logging discipline (T-09-10)', () => {
   it('logs the account key only after verification succeeds', async () => {
     const logger = collectingLogger()
-    await handleEmailEvent(makeRequest({ account: 'acct-a', ticket_id: 77 }), { store: makeStore(), logger })
+    await handleEmailEvent(makeRequest({ account: 'acct-a', ticket_id: 77 }), { store: makeStore(), logger, zendeskFactory })
     const logged = logger.entries.filter(e => e.data?.account === 'acct-a')
     expect(logged.length).toBeGreaterThan(0)
     expect(logged[0].data).toMatchObject({ account: 'acct-a', ticket_id: 77, outcome: 'ok' })
@@ -269,7 +280,7 @@ describe('createEmailRoutes', () => {
   })
 
   it('dispatches through the route handler', async () => {
-    const routes = createEmailRoutes({ store: makeStore() })
+    const routes = createEmailRoutes({ store: makeStore(), zendeskFactory })
     const res = await routes[0].handler(makeRequest({ account: 'acct-a', ticket_id: 9 }))
     expect(res).toEqual({ status: 200, body: { ok: true, results: [] } })
   })

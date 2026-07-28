@@ -21,8 +21,12 @@ import {
 import type { BaseRequest } from '../../platform/http/routes.js'
 import type { HandlerResult } from '../../platform/types.js'
 import { createLogger } from '../../platform/logger.js'
-import { classifyError, toHandlerResult } from './outcomes.js'
-import type { EmailRouteDeps } from './types.js'
+import { aggregateOutcome, classifyError, toHandlerResult } from './outcomes.js'
+import type { EmailOutcome } from './outcomes.js'
+import { clientForAccount } from './accounts.js'
+import { buildEmailContext } from './context.js'
+import { EMAIL_INSPECTORS, runInspectors } from './inspectors/index.js'
+import type { EmailRouteDeps, InspectorResult } from './types.js'
 
 const defaultLogger = createLogger('email')
 
@@ -49,6 +53,19 @@ function parseTicketId(value: unknown): number | null {
     return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null
   }
   return null
+}
+
+/**
+ * A rate-limited inspector may report the upstream's own backoff hint in its
+ * detail. Anything absent or unusable falls through to the outcome table's
+ * default, which is already clamped below the sixty seconds Zendesk honours.
+ */
+function retryAfterFrom(results: InspectorResult[]): number | undefined {
+  for (const result of results) {
+    const hint = result.detail?.retry_after
+    if (typeof hint === 'number' && Number.isFinite(hint)) return hint
+  }
+  return undefined
 }
 
 export async function handleEmailEvent(req: BaseRequest, deps: EmailRouteDeps): Promise<HandlerResult> {
@@ -89,14 +106,41 @@ export async function handleEmailEvent(req: BaseRequest, deps: EmailRouteDeps): 
       return toHandlerResult('invalid_request')
     }
 
-    // Plan 09-03 inserts context building and inspector dispatch here.
-    logger.info('Email event processed', {
-      account: account.key,
-      ticket_id: ticketId,
-      outcome: 'ok',
-      duration_ms: Date.now() - startedAt,
+    // One info log per completed request, whatever the outcome — every return
+    // below shares this, so no path can drift out of the log contract.
+    const finish = (outcome: EmailOutcome, results: InspectorResult[]): HandlerResult => {
+      logger.info('Email event processed', {
+        account: account.key,
+        ticket_id: ticketId,
+        outcome,
+        duration_ms: Date.now() - startedAt,
+      })
+      return toHandlerResult(outcome, { results, retryAfterSeconds: retryAfterFrom(results) })
+    }
+
+    const zendesk = (deps.zendeskFactory ?? clientForAccount)(account)
+    const built = await buildEmailContext({
+      account,
+      ticketId,
+      zendesk,
+      logger,
+      sleep: deps.sleep,
+      startedAt,
     })
-    return toHandlerResult('ok', { results: [] })
+
+    // The two non-ready states get OPPOSITE answers on purpose. An audit that
+    // has not materialised yet is 409, so Zendesk redelivers and the event
+    // survives; a ticket that never arrived by email is 200, a permanent quiet
+    // no-op. Collapsing them would silently consume citizens' events (T-09-15).
+    if (built.state === 'not_ready') {
+      return finish('audit_not_ready', [])
+    }
+    if (built.state === 'no_email_source') {
+      return finish('no_action', [])
+    }
+
+    const results = await runInspectors(built.context, deps.inspectors ?? EMAIL_INSPECTORS)
+    return finish(aggregateOutcome(results), results)
   } catch (err) {
     const outcome = classifyError(err)
     logger.error('Email event failed', { outcome, duration_ms: Date.now() - startedAt })

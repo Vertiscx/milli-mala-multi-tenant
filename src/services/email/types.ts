@@ -9,6 +9,8 @@
 import type { ZendeskConfig, Logger, ZendeskAudit } from '../../platform/types.js'
 import type { ZendeskClient } from '../../platform/zendesk.js'
 import type { EmailAccountStore } from './accounts.js'
+// Type-only, so no runtime import cycle exists: this module emits no JS.
+import type { Inspector } from './inspectors/index.js'
 
 /**
  * How the gateway authenticates to an account's Zendesk instance.
@@ -41,6 +43,12 @@ export interface EmailAccountConfig {
 export interface EmailRouteDeps {
   store: EmailAccountStore
   logger?: Logger
+  /** Defaults to `EMAIL_INSPECTORS` — the ordered registry, empty in Phase 9. */
+  inspectors?: Inspector[]
+  /** Defaults to `clientForAccount` — the auth provider seam. */
+  zendeskFactory?: (account: EmailAccountConfig) => ZendeskClient
+  /** Defaults to a timers-based sleep; injected so tests assert the retry ladder. */
+  sleep?: (ms: number) => Promise<void>
 }
 
 /**
