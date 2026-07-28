@@ -185,6 +185,79 @@ export const supportAddressesA: ZendeskRecipientAddress[] = [
 ]
 
 /**
+ * A SECOND account's `recipient_addresses` listing — a real support address,
+ * on a real Zendesk account, in the SAME deployment.
+ *
+ * This exists so the cross-account guard is exercised rather than assumed. With
+ * a single-account fixture, `EXTERNAL_ADDRESS` is just an unknown string and
+ * the test proves nothing about accounts; here it is a support address that
+ * something in this process genuinely serves, and the gateway must still never
+ * write to it while authenticated as account A (T-10-12).
+ *
+ * The gateway holds only the AUTHENTICATED account's list, so nothing loads
+ * both at once — which is exactly the property under test.
+ */
+export const BRAND_OTHER_ACCOUNT = 4101
+
+export const supportAddressesB: ZendeskRecipientAddress[] = [
+  { id: 751, email: EXTERNAL_ADDRESS.toLowerCase(), brand_id: BRAND_OTHER_ACCOUNT, default: true },
+]
+
+/**
+ * Two of THIS account's support addresses plus one belonging to the second
+ * account above. Exactly one split may come out of this.
+ */
+export const auditCrossAccountRecipients: ZendeskAudit = {
+  id: 5006,
+  ticket_id: 181,
+  created_at: '2026-07-28T09:25:00Z',
+  via: {
+    channel: 'mail',
+    source: {
+      from: { address: SENDER, original_recipients: [SENDER, SUPPORT_A, SUPPORT_B, EXTERNAL_ADDRESS] },
+      to: { address: SUPPORT_A, email_ccs: [EXTERNAL_ADDRESS] },
+    },
+  },
+}
+
+/**
+ * Three of this account's support addresses plus an end-user CC — the receiving
+ * one is subtracted, so a run over this envelope creates TWO splits and
+ * resolves one CC address. The whole-request PII proof needs both.
+ */
+export const auditTwoSplitRecipients: ZendeskAudit = {
+  id: 5007,
+  ticket_id: 182,
+  created_at: '2026-07-28T09:30:00Z',
+  via: {
+    channel: 'mail',
+    source: {
+      from: { address: SENDER, original_recipients: [SENDER, SUPPORT_A, SUPPORT_B, CC_SUPPORT] },
+      to: { address: SUPPORT_A, email_ccs: [CC_USER_ID] },
+    },
+  },
+}
+
+/**
+ * Two targets that must both fail — one with no brand, one the client is made
+ * to reject permanently — so a run over this envelope creates NOTHING and must
+ * still complete with `split_origin` and a note naming each address and its own
+ * label (SPLT-08).
+ */
+export const auditAllFailingRecipients: ZendeskAudit = {
+  id: 5008,
+  ticket_id: 183,
+  created_at: '2026-07-28T09:35:00Z',
+  via: {
+    channel: 'mail',
+    source: {
+      from: { address: SENDER, original_recipients: [SENDER, SUPPORT_A, UNMAPPED_SUPPORT, SUPPORT_B] },
+      to: { address: SUPPORT_A, email_ccs: [] },
+    },
+  },
+}
+
+/**
  * Twelve support addresses on one brand, for the fan-out cap
  * (`MAX_SPLITS_PER_EVENT` is 10). Not a probe shape — a mail loop or a
  * mass-mailed address list is exactly the case the cap exists for, and it

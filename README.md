@@ -161,6 +161,31 @@ It writes:
 
 > **Operational prerequisite (GW-04):** because the post-back updates the ticket, any Zendesk **trigger** that drives `/v1/webhook` must be one-shot (fire on a marker tag it removes in the same run) or it will loop. See [Zendesk Setup → Loop-safety](DEPLOYMENT.md#zendesk-setup).
 
+### Email-events endpoint
+
+`POST /v1/email-events` runs the **ticket splitter**. When a citizen addresses one email to
+several of an institution's support addresses, Zendesk creates a single ticket on whichever
+address received it and the other institutions never hear about the inquiry. The splitter
+reads the ticket's mail envelope, matches the recipients against that account's own
+`recipient_addresses` listing, and creates one ticket per remaining support address — same
+subject, the citizen's original comment authored by the citizen, the correct `recipient` and
+an explicit `brand_id` — then posts an Icelandic internal note naming every recipient on both
+the splits and the original. Follow-up tickets split on the same rule as new ones.
+
+Three properties are worth stating because they constrain operations:
+
+- **It writes only into the account that authenticated the webhook.** An address that is not
+  on the authenticated account's listing is never written to, including a support address
+  belonging to another Zendesk account served by the same container. Brand resolution fails
+  closed: an address Zendesk reports with no brand is skipped and named in the note rather
+  than created on the default brand.
+- **`MAX_SPLITS_PER_EVENT` (10) and `SPLIT_DEADLINE_MS` (9 s) are code constants in this
+  phase, not environment variables.** Recipients beyond the cap are named in the note rather
+  than silently dropped, and a run that exhausts its budget answers `409` so Zendesk
+  redelivers; the resumed delivery reads back each split's `external_id` and skips the ones
+  that already exist, so no event can loop forever without finishing.
+- **Attachments are not yet forwarded to the splits.** That arrives in a later phase.
+
 ### Audit endpoint
 
 ```bash

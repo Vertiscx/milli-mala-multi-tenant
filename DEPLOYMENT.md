@@ -438,6 +438,29 @@ characters, Zendesk's publicly published static webhook test secret, or an API t
 secret or subdomain shared between two accounts (two accounts are two separate Zendesk
 instances, so sharing is always a copy-paste error).
 
+**What the service does.** It runs the ticket splitter: an inbound email addressed to several
+of that account's support addresses becomes one ticket per address, each carrying the original
+subject, the citizen's comment authored by the citizen, the correct `recipient` and an explicit
+`brand_id`, plus an Icelandic internal note naming every recipient. Follow-up tickets split on
+the same rule as new ones.
+
+**No new environment variable is introduced.** The splitter is on wherever the email service is
+deployed, and it needs nothing beyond the account credentials above — the support-address list
+comes from each account's own Zendesk `recipient_addresses` listing, cached for 24 hours per
+account. The two limits are **code constants, not env vars, in this phase**:
+`MAX_SPLITS_PER_EVENT` (10 splits per event; recipients beyond it are named in the note rather
+than dropped) and `SPLIT_DEADLINE_MS` (a 9-second whole-run budget, inside Zendesk's ~12-second
+webhook timeout). A run that exhausts the budget answers `409`; the redelivery reads each
+split's `external_id` back and skips the ones already created, so a large fan-out finishes
+across deliveries instead of retrying forever.
+
+**Account isolation.** A gateway invocation writes only into the account that authenticated the
+webhook. An address that is not on that account's listing is never written to — including a
+support address belonging to another Zendesk account served by the same container — and an
+address Zendesk reports with no brand is skipped and named in the note rather than created on
+the account's default brand. Attachments are not yet copied onto the splits; that arrives in a
+later phase.
+
 **Route behaviour.** The trigger must send the account key in the **payload** field `account` —
 the HMAC covers the payload, so a header could never safely select which secret is used. Every
 authentication failure gets one identical, constant-work `401`. Responses follow the retry
