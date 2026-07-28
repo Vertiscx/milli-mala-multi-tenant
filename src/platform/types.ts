@@ -142,6 +142,25 @@ export interface ZendeskUser {
   email: string
 }
 
+/**
+ * One entry of the account's `recipient_addresses` listing — a support address
+ * this Zendesk account answers mail on, with the brand it belongs to.
+ *
+ * Note the field that is deliberately ABSENT: `enabled`. It is not part of the
+ * documented `recipient_address` schema. The donor implementation filters the
+ * listing with `.filter(a => a.enabled)`, which evaluates `undefined` for every
+ * address, yields an empty set, makes every ticket look single-recipient and
+ * silently no-ops the whole feature (research SUMMARY, single-source
+ * correction 1). Typing the flag out of existence keeps that filter from being
+ * re-introduced by accident.
+ */
+export interface ZendeskRecipientAddress {
+  id: number
+  email: string
+  brand_id?: number
+  default?: boolean
+}
+
 // ─── Document System Types ───────────────────────────────────────────
 
 export interface DownloadedAttachment {

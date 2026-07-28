@@ -43,7 +43,11 @@ describe('ZendeskClient split-path primitives', () => {
   let client: ZendeskClient
 
   beforeEach(() => {
-    vi.clearAllMocks()
+    // mockReset (not mockClear) on fetch: the pagination-cap case queues more
+    // `mockResolvedValueOnce` responses than it consumes on purpose, and a
+    // leftover queue would silently answer the next test's request.
+    fetchMock().mockReset()
+    timedFetch().mockClear()
     client = new ZendeskClient('test-subdomain', 'test-token', 'test@example.com')
   })
 
@@ -130,7 +134,8 @@ describe('ZendeskClient split-path primitives', () => {
       await client.listRecipientAddresses({ timeoutMs: 8000 })
       expect(timeoutArg()).toBe(8000)
 
-      vi.clearAllMocks()
+      fetchMock().mockReset()
+      timedFetch().mockClear()
       mockJson({ recipient_addresses: [{ id: 1, email: 'a@stofnun.test' }] })
       await client.listRecipientAddresses()
       expect(timeoutArg()).toBeUndefined()
@@ -188,7 +193,8 @@ describe('ZendeskClient split-path primitives', () => {
       await client.createTicket({ subject: 'x' }, { timeoutMs: 5000 })
       expect(timeoutArg()).toBe(5000)
 
-      vi.clearAllMocks()
+      fetchMock().mockReset()
+      timedFetch().mockClear()
       mockJson({ ticket: { id: 1 } })
       await client.createTicket({ subject: 'x' })
       expect(timeoutArg()).toBeUndefined()
@@ -235,7 +241,8 @@ describe('ZendeskClient split-path primitives', () => {
       await client.addTicketComment(171, 'x', { timeoutMs: 4000 })
       expect(timeoutArg()).toBe(4000)
 
-      vi.clearAllMocks()
+      fetchMock().mockReset()
+      timedFetch().mockClear()
       mockJson({ ticket: { id: 171 } })
       await client.addTicketComment(171, 'x')
       expect(timeoutArg()).toBeUndefined()
@@ -285,7 +292,8 @@ describe('ZendeskClient split-path primitives', () => {
       await client.getTicketByExternalId('k', { timeoutMs: 3000 })
       expect(timeoutArg()).toBe(3000)
 
-      vi.clearAllMocks()
+      fetchMock().mockReset()
+      timedFetch().mockClear()
       mockJson({ tickets: [] })
       await client.getTicketByExternalId('k')
       expect(timeoutArg()).toBeUndefined()

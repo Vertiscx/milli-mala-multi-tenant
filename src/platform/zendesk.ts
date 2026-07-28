@@ -4,7 +4,14 @@
 
 import { createLogger } from './logger.js'
 import { fetchWithTimeout } from './http.js'
-import type { ZendeskTicket, ZendeskComment, ZendeskUser, ZendeskAudit, DownloadedAttachment, AttachmentsResult, Logger } from './types.js'
+import type { ZendeskTicket, ZendeskComment, ZendeskUser, ZendeskAudit, ZendeskRecipientAddress, DownloadedAttachment, AttachmentsResult, Logger } from './types.js'
+
+/**
+ * Hard bound on the recipient-address cursor loop. A malformed or repeating
+ * cursor terminates instead of spinning forever (T-10-03). A real account has
+ * far fewer than 20 * 100 support addresses.
+ */
+const MAX_ADDRESS_PAGES = 20
 
 const logger: Logger = createLogger('zendesk')
 
@@ -30,10 +37,18 @@ export class ZendeskClient {
     return new Error(`Zendesk API error: ${response.status}${detail ? ` - ${detail}` : ''}`)
   }
 
-  async request(endpoint: string): Promise<Record<string, unknown>> {
+  /**
+   * `timeoutMs` is optional and purely additive: omitting it hands `undefined`
+   * to `fetchWithTimeout`, which then applies its own `REQUEST_TIMEOUT_MS`
+   * default, so every pre-existing call site keeps the behaviour it had. The
+   * split path needs the override because a single hung Zendesk call must not
+   * outlive the run's own ~9 s deadline budget and turn a resumable 409 into a
+   * webhook timeout in the middle of a sequence of writes (T-10-04b).
+   */
+  async request(endpoint: string, timeoutMs?: number): Promise<Record<string, unknown>> {
     const response = await fetchWithTimeout(`${this.baseUrl}${endpoint}`, {
       headers: { 'Authorization': `Basic ${this.auth}`, 'Content-Type': 'application/json' }
-    })
+    }, timeoutMs)
     if (!response.ok) {
       throw await this.apiError(response)
     }
@@ -44,13 +59,14 @@ export class ZendeskClient {
     endpoint: string,
     method: 'PUT' | 'POST',
     body: unknown,
-    extraHeaders: Record<string, string> = {}
+    extraHeaders: Record<string, string> = {},
+    timeoutMs?: number
   ): Promise<Record<string, unknown>> {
     const response = await fetchWithTimeout(`${this.baseUrl}${endpoint}`, {
       method,
       headers: { 'Authorization': `Basic ${this.auth}`, 'Content-Type': 'application/json', ...extraHeaders },
       body: JSON.stringify(body)
-    })
+    }, timeoutMs)
     if (!response.ok) {
       throw await this.apiError(response)
     }
@@ -94,8 +110,8 @@ export class ZendeskClient {
    * read-modify-write on `ticket.tags` would drop tags added concurrently by
    * an agent or a trigger, and tags are the idempotency mechanism.
    */
-  async addTicketTags(ticketId: number, tags: string[]): Promise<void> {
-    await this.requestWrite(`/tickets/${ticketId}/tags.json`, 'PUT', { tags })
+  async addTicketTags(ticketId: number, tags: string[], opts: { timeoutMs?: number } = {}): Promise<void> {
+    await this.requestWrite(`/tickets/${ticketId}/tags.json`, 'PUT', { tags }, {}, opts.timeoutMs)
   }
 
   async getUser(userId: number): Promise<ZendeskUser> {
@@ -103,10 +119,133 @@ export class ZendeskClient {
     return data.user as ZendeskUser
   }
 
-  async getUsersMany(userIds: number[]): Promise<ZendeskUser[]> {
+  async getUsersMany(userIds: number[], opts: { timeoutMs?: number } = {}): Promise<ZendeskUser[]> {
     if (!userIds.length) return []
-    const data = await this.request(`/users/show_many.json?ids=${userIds.join(',')}`)
+    const data = await this.request(`/users/show_many.json?ids=${userIds.join(',')}`, opts.timeoutMs)
     return (data.users as ZendeskUser[]) || []
+  }
+
+  // ─── Split-path primitives (Phase 10) ──────────────────────────────
+
+  /**
+   * Every support address this account answers mail on, with its brand.
+   *
+   * NO filter is applied — in particular there is no `.filter(a => a.enabled)`.
+   * See the comment on `ZendeskRecipientAddress`: that flag is not in the
+   * documented schema, so the predicate is `undefined` for every address and
+   * silently empties the whole listing.
+   *
+   * An empty total THROWS rather than returning `[]`. A Zendesk account always
+   * has at least one recipient address, so an empty answer means the call is
+   * broken — and returning it would make every ticket look single-recipient and
+   * stop the splitter without anyone noticing. The throw reaches `classifyError`
+   * as resumable (409), which an operator sees (T-10-04).
+   */
+  async listRecipientAddresses(opts: { timeoutMs?: number } = {}): Promise<ZendeskRecipientAddress[]> {
+    const addresses: ZendeskRecipientAddress[] = []
+    let endpoint = '/recipient_addresses.json?page[size]=100'
+
+    for (let page = 0; page < MAX_ADDRESS_PAGES; page++) {
+      const data = await this.request(endpoint, opts.timeoutMs)
+      addresses.push(...((data.recipient_addresses as ZendeskRecipientAddress[]) ?? []))
+
+      const meta = data.meta as { has_more?: boolean; after_cursor?: string } | undefined
+      if (!meta?.has_more || !meta.after_cursor) break
+      endpoint =
+        `/recipient_addresses.json?page[size]=100&page[after]=${encodeURIComponent(meta.after_cursor)}`
+    }
+
+    if (addresses.length === 0) {
+      throw new Error('Zendesk returned no recipient addresses')
+    }
+    return addresses
+  }
+
+  /**
+   * Create a ticket, optionally under an `Idempotency-Key`.
+   *
+   * The body must be byte-identical across redeliveries of the same event: a
+   * replayed request whose body differs from the original hard-fails with
+   * Zendesk's `IdempotentRequestError` (research C4). So nothing here adds a
+   * timestamp, a nonce or any ordering-unstable value — the caller's payload is
+   * forwarded exactly as given.
+   *
+   * The header alone is not the whole duplicate defence: its window is 2 h.
+   * `getTicketByExternalId` is what closes the hole after that (SPLT-06).
+   */
+  async createTicket(
+    ticket: Record<string, unknown>,
+    opts: { idempotencyKey?: string; timeoutMs?: number } = {}
+  ): Promise<ZendeskTicket> {
+    const headers: Record<string, string> =
+      opts.idempotencyKey ? { 'Idempotency-Key': opts.idempotencyKey } : {}
+    const data = await this.requestWrite('/tickets.json', 'POST', { ticket }, headers, opts.timeoutMs)
+    return data.ticket as ZendeskTicket
+  }
+
+  /**
+   * Post a comment on an existing ticket — internal (`public: false`) unless
+   * asked otherwise.
+   *
+   * WHY this is a separate call rather than part of the create: a create
+   * request has exactly one comment slot, and on a split that slot is spoken
+   * for by the citizen's public first comment. An internal note can therefore
+   * never ride along on creation.
+   *
+   * `body` is plain text, not `html_body`, because its only caller writes the
+   * Icelandic internal note and plain text preserves the literal characters and
+   * line breaks verbatim.
+   */
+  async addTicketComment(
+    ticketId: number,
+    body: string,
+    opts: { public?: boolean; timeoutMs?: number } = {}
+  ): Promise<void> {
+    await this.requestWrite(
+      `/tickets/${ticketId}.json`,
+      'PUT',
+      { ticket: { comment: { body, public: opts.public ?? false } } },
+      {},
+      opts.timeoutMs
+    )
+  }
+
+  /**
+   * Look a ticket up by its deterministic `external_id`. Returns `null` when
+   * nothing matches.
+   *
+   * WHY it exists: it is the resume-time lookup that lets a redelivered run
+   * recognise the splits a previous run already created and SKIP them, instead
+   * of re-issuing a create and relying on the `Idempotency-Key` replay.
+   * `external_id` is durable, so it keeps working after the 2 h idempotency
+   * window expires — it is the only thing that closes the post-2 h duplicate
+   * hole. The header alone cannot.
+   *
+   * Endpoint choice, probe-verified on d3v-vertis on 2026-07-28 (ticket 176):
+   *
+   * - This list-filter form, NOT `GET /tickets/show_many.json?external_ids=`.
+   *   The bulk form returns HTTP 400 unconditionally on a real account — probed
+   *   both with and without colons in the value, with an empty response body —
+   *   so the parameter is simply rejected. This form works: a known key returns
+   *   the ticket, an unknown key returns `tickets: []` / `count: 0` with HTTP
+   *   200, and colon-containing keys round-trip when URL-encoded. It is also
+   *   immediately consistent — the ticket was found seconds after `external_id`
+   *   was set.
+   * - NOT the Search API (`/search.json?query=external_id:…`). It works, but it
+   *   is EVENTUALLY consistent, which would let a fast redelivery miss a
+   *   just-created split and duplicate it. Rejected for that reason; do not
+   *   "optimise" back to it.
+   */
+  async getTicketByExternalId(
+    externalId: string,
+    opts: { timeoutMs?: number } = {}
+  ): Promise<{ id: number } | null> {
+    const data = await this.request(
+      `/tickets.json?external_id=${encodeURIComponent(externalId)}`,
+      opts.timeoutMs
+    )
+    const tickets = (data.tickets as ZendeskTicket[]) ?? []
+    return tickets.length > 0 ? { id: tickets[0].id } : null
   }
 
   /**
