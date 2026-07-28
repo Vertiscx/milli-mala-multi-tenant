@@ -3,7 +3,7 @@
  */
 
 import { createLogger } from './logger.js'
-import { fetchWithTimeout } from './http.js'
+import { fetchWithTimeout, REQUEST_TIMEOUT_MS } from './http.js'
 import type { ZendeskTicket, ZendeskComment, ZendeskUser, ZendeskAudit, ZendeskRecipientAddress, DownloadedAttachment, AttachmentsResult, Logger } from './types.js'
 
 /**
@@ -251,16 +251,90 @@ export class ZendeskClient {
   }
 
   /**
+   * Upload one file to `POST /uploads.json` and return its upload token.
+   *
+   * Source: developer.zendesk.com — "adding ticket attachments with the api".
+   * The body is the RAW BINARY under the file's real MIME type. NOT multipart,
+   * NOT a JSON envelope — which is precisely why `requestWrite` cannot be
+   * reused: it forces `Content-Type: application/json` and `JSON.stringify`,
+   * and a multipart-wrapped body stores a corrupt file.
+   *
+   * `opts.token` is the bundling mechanism: "Adding multiple files to the same
+   * upload is handled by splitting requests and passing the API token received
+   * from the first request to each subsequent request." So M files cost one
+   * token — but M requests against that ONE upload, and Zendesk documents
+   * 10 requests per minute per upload for uploads not yet associated with a
+   * ticket. That documented ceiling is what `MAX_FILES_HARD_LIMIT` exists for.
+   *
+   * The token is single-use ACROSS tickets: once spent on a comment it cannot
+   * be spent again, so an N-way split pays the upload cost N times.
+   *
+   * Goes through `fetchWithTimeout` so one hung upload cannot outlive the
+   * run's ~9 s budget, and through `apiError` so the thrown message keeps the
+   * shape `classifySplitError` parses.
+   *
+   * Logs NOTHING — not the filename, not the token, not the returned
+   * `content_url`. An unconsumed upload URL is a live, authenticated handle to
+   * a citizen's document until the 60-minute expiry (T-11-02).
+   */
+  async uploadAttachment(
+    data: Buffer,
+    filename: string,
+    contentType: string,
+    opts: { token?: string; timeoutMs?: number } = {}
+  ): Promise<string> {
+    const query =
+      `?filename=${encodeURIComponent(filename)}` +
+      (opts.token ? `&token=${encodeURIComponent(opts.token)}` : '')
+    const response = await fetchWithTimeout(`${this.baseUrl}/uploads.json${query}`, {
+      method: 'POST',
+      headers: { 'Authorization': `Basic ${this.auth}`, 'Content-Type': contentType },
+      body: data
+    }, opts.timeoutMs)
+    if (!response.ok) {
+      throw await this.apiError(response)
+    }
+    const body = await response.json() as { upload?: { token?: string } }
+    const token = body.upload?.token
+    // A 200 with no token is not a success we can act on: returning `undefined`
+    // here would put `uploads: [undefined]` into a create body.
+    if (!token) {
+      throw new Error('Zendesk uploads.json returned no token')
+    }
+    return token
+  }
+
+  /**
    * Returns the downloaded attachments AS the array (byte-compatible with
    * the pre-G4 array contract — `.length`, indexing, `toEqual([])` all
    * unchanged). The list of attachments that were skipped/failed to
    * download is exposed via a NON-ENUMERABLE `.failed` property so
    * structural array equality in the pre-g3 test suite is unaffected,
    * while G4 callers can read `.failed` for the GW-01 post-back note.
+   *
+   * `timeoutMs` and `remainingMs` are both OPTIONAL and purely additive —
+   * omitting them leaves this loop behaving exactly as it did before Phase 11.
+   *
+   * `timeoutMs` bounds ONE download. It is not a budget: eight files each
+   * taking the caller's per-call ceiling is up to 8 x that ceiling inside a
+   * ~9 s run, which is the very failure `SPLIT_CALL_TIMEOUT_MS` exists to
+   * prevent, reappearing one layer down. `remainingMs` is the AGGREGATE bound:
+   * it is re-read before EVERY download, the effective per-file timeout is
+   * re-derived from it, and a spent budget ends the loop (T-11-03b).
    */
   async fetchAttachments(
     comments: ZendeskComment[],
-    { maxFiles = 50, maxTotalBytes = 100 * 1024 * 1024 }: { maxFiles?: number; maxTotalBytes?: number } = {}
+    {
+      maxFiles = 50,
+      maxTotalBytes = 100 * 1024 * 1024,
+      timeoutMs,
+      remainingMs
+    }: {
+      maxFiles?: number
+      maxTotalBytes?: number
+      timeoutMs?: number
+      remainingMs?: () => number
+    } = {}
   ): Promise<AttachmentsResult> {
     const attachments: DownloadedAttachment[] = []
     const failed: { filename: string; reason: string }[] = []
@@ -284,6 +358,24 @@ export class ZendeskClient {
         }
         return finalize()
       }
+      // The aggregate budget check comes FIRST: there is no point validating a
+      // URL we have no time to fetch. `Math.max(1, …)` mirrors the
+      // orchestrator's own timeout idiom — `AbortSignal.timeout(0)` aborts
+      // immediately and a negative argument throws, so an unguarded expression
+      // would turn a nearly-spent budget into a spurious failure instead of one
+      // last attempt.
+      let perFileTimeoutMs = timeoutMs
+      if (remainingMs) {
+        const left = remainingMs()
+        if (left <= 0) {
+          logger.warn('Attachment download budget exhausted', { skipped: all.length - i })
+          for (const rest of all.slice(i)) {
+            failed.push({ filename: rest.file_name, reason: 'download budget exhausted' })
+          }
+          return finalize()
+        }
+        perFileTimeoutMs = Math.max(1, Math.min(timeoutMs ?? REQUEST_TIMEOUT_MS, left))
+      }
       try {
         // SSRF protection: only allow genuine Zendesk URLs
         const attUrl = new URL(att.content_url)
@@ -301,9 +393,28 @@ export class ZendeskClient {
           failed.push({ filename: att.file_name, reason: 'non-Zendesk URL' })
           continue
         }
+        // Decide the byte cap BEFORE the bytes are on the wire. The
+        // post-download check below stays as a backstop for a body that
+        // under-reports its declared size, and both push the SAME reason
+        // string so a caller cannot tell the two apart.
+        //
+        // `(att.size ?? 0)` is spelled out deliberately: `size` is typed
+        // non-optional but arrives from an API payload, and
+        // `undefined + n > m` is `NaN > m` is `false` — a silent fall-through
+        // that would defeat this pre-check on exactly the malformed payload it
+        // exists to catch. Do not lean on comparison semantics here.
+        if (totalBytes + (att.size ?? 0) > maxTotalBytes) {
+          logger.warn('Attachment declared size exceeds total limit', {
+            maxTotalBytes, currentBytes: totalBytes, skipped: all.length - i
+          })
+          for (const rest of all.slice(i)) {
+            failed.push({ filename: rest.file_name, reason: 'total size limit reached' })
+          }
+          return finalize()
+        }
         const response = await fetchWithTimeout(att.content_url, {
           headers: { 'Authorization': `Basic ${this.auth}` }
-        })
+        }, perFileTimeoutMs)
         if (!response.ok) {
           logger.warn('Attachment download returned non-OK status', {
             filename: att.file_name, status: response.status

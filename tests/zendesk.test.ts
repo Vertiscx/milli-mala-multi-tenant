@@ -391,11 +391,13 @@ describe('ZendeskClient', () => {
           content_type: 'application/octet-stream', size: 999
         }]
       }]
-      ;(global.fetch as ReturnType<typeof vi.fn>)
-        .mockResolvedValueOnce({ ok: true, arrayBuffer: async () => new ArrayBuffer(999) })
-
+      // No queued download: the declared `size` (999) breaks the cap before any
+      // byte goes on the wire (Phase 11, defect 2). Queueing one here would
+      // leave it unconsumed — `vi.clearAllMocks()` does not drain
+      // `mockResolvedValueOnce` — and it would leak into a later test.
       const result = await client.fetchAttachments(mockComments as any, { maxTotalBytes: 10 })
 
+      expect(global.fetch).not.toHaveBeenCalled()
       expect(result).toEqual([])
       expect((result as any).failed).toEqual([
         { filename: 'big.bin', reason: 'total size limit reached' }
@@ -409,11 +411,10 @@ describe('ZendeskClient', () => {
         content_type: 'application/octet-stream', size: 999
       })
       const mockComments = [{ id: 1, attachments: [mkAtt(1, 'big.bin'), mkAtt(2, 'after.bin')] }]
-      ;(global.fetch as ReturnType<typeof vi.fn>)
-        .mockResolvedValueOnce({ ok: true, arrayBuffer: async () => new ArrayBuffer(999) })
-
+      // No queued download — see the note on the previous case.
       const result = await client.fetchAttachments(mockComments as any, { maxTotalBytes: 10 })
 
+      expect(global.fetch).not.toHaveBeenCalled()
       expect(result).toEqual([])
       expect((result as any).failed).toEqual([
         { filename: 'big.bin', reason: 'total size limit reached' },
