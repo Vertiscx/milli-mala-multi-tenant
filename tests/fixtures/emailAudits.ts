@@ -8,7 +8,7 @@
  * address appears in this repo.
  */
 
-import type { ZendeskAudit } from '../../src/platform/types.js'
+import type { ZendeskAudit, ZendeskRecipientAddress } from '../../src/platform/types.js'
 
 /** The citizen who sent the mail. Appears in `original_recipients` too. */
 export const SENDER = 'Borgari@borgari.test'
@@ -149,3 +149,37 @@ export const auditBothEnvelopes: ZendeskAudit = {
  * to prevent.
  */
 export const auditsEmpty: ZendeskAudit[] = []
+
+// ─── Support-address fixtures (Phase 10) ─────────────────────────────
+
+/** The two brands this account serves. Numeric, as Zendesk reports them. */
+export const BRAND_A = 4001
+export const BRAND_B = 4002
+
+/**
+ * A support address on THIS account that Zendesk reports with no `brand_id`.
+ * Brand resolution must fail closed for it — never fall back to the account
+ * default brand.
+ */
+export const UNMAPPED_SUPPORT = 'oskilgreint@stofnun.test'
+
+/**
+ * Deliberately NOT in `supportAddressesA`. It stands in for any address the
+ * gateway must never write to: an ordinary citizen, an external body, or a
+ * support address belonging to ANOTHER of our Zendesk accounts — all three are
+ * structurally identical from here, because we hold only this account's list
+ * (SPLT-03).
+ */
+export const EXTERNAL_ADDRESS = 'thjonusta@onnur-stofnun.test'
+
+/**
+ * This account's `recipient_addresses` listing, as `listRecipientAddresses`
+ * returns it: lowercased emails (Zendesk normalises them), one address per
+ * brand, plus the unmapped one. No `enabled` flag — it is not in the schema.
+ */
+export const supportAddressesA: ZendeskRecipientAddress[] = [
+  { id: 701, email: SUPPORT_A.toLowerCase(), brand_id: BRAND_A, default: true },
+  { id: 702, email: SUPPORT_B.toLowerCase(), brand_id: BRAND_B },
+  { id: 703, email: CC_SUPPORT.toLowerCase(), brand_id: BRAND_A },
+  { id: 704, email: UNMAPPED_SUPPORT },
+]

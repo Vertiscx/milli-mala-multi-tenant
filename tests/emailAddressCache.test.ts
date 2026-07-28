@@ -11,7 +11,7 @@ import {
   type SupportAddress,
 } from '../src/services/email/addressCache.js'
 import { DEFAULT_SUPPORT_ADDRESS_LOADER, createEmailRoutes } from '../src/services/email/routes.js'
-import { EmailAccountStore } from '../src/services/email/accounts.js'
+import { EmailAccountStore, clientForAccount } from '../src/services/email/accounts.js'
 import {
   SIGNATURE_HEADER,
   SIGNATURE_TIMESTAMP_HEADER,
@@ -27,6 +27,14 @@ import {
   SUPPORT_B,
   auditMultiRecipient,
 } from './fixtures/emailAudits.js'
+
+// `clientForAccount` is spied (not replaced): the default implementation stays
+// the real one, and individual cases swap in a stub for a single call so the
+// live loader can be observed without reaching a network.
+vi.mock('../src/services/email/accounts.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/services/email/accounts.js')>()
+  return { ...actual, clientForAccount: vi.fn(actual.clientForAccount) }
+})
 
 // SYNTHETIC, TEST-ONLY credentials.
 const SECRET_A = 'sA7kX2mNpQ4vR6jL8cY1bT3fH5gD0eWq'
@@ -168,19 +176,54 @@ describe('SupportAddressCache — no address is filtered out', () => {
   })
 })
 
-describe('createEmailRoutes — the default loader fails loudly (T-09-17)', () => {
-  it('throws a named not-wired error instead of returning an empty array', async () => {
-    await expect(DEFAULT_SUPPORT_ADDRESS_LOADER()).rejects.toThrow(/not wired/)
-    // The point of the throw: an empty-array stub would be a SILENT failure,
-    // making every ticket look single-recipient.
-    await expect(DEFAULT_SUPPORT_ADDRESS_LOADER()).rejects.toBeInstanceOf(Error)
+describe('createEmailRoutes — the default loader performs the live listing (T-09-17)', () => {
+  it('calls listRecipientAddresses on the client for that account and returns it unchanged', async () => {
+    const listRecipientAddresses = vi.fn(async () => ADDRESSES_A)
+    vi.mocked(clientForAccount).mockImplementationOnce(
+      () => ({ listRecipientAddresses }) as unknown as ZendeskClient
+    )
+
+    expect(await DEFAULT_SUPPORT_ADDRESS_LOADER(ACCOUNT_A)).toEqual(ADDRESSES_A)
+    expect(listRecipientAddresses).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(clientForAccount).mock.calls[0][0]).toBe(ACCOUNT_A)
   })
 
-  it('builds a cache around that loader, and nothing in this phase calls it', async () => {
+  it('is per-account: two accounts build two different clients', async () => {
+    const clientA = { listRecipientAddresses: vi.fn(async () => ADDRESSES_A) }
+    const clientB = { listRecipientAddresses: vi.fn(async () => ADDRESSES_B) }
+    vi.mocked(clientForAccount)
+      .mockImplementationOnce(() => clientA as unknown as ZendeskClient)
+      .mockImplementationOnce(() => clientB as unknown as ZendeskClient)
+
+    expect(await DEFAULT_SUPPORT_ADDRESS_LOADER(ACCOUNT_A)).toEqual(ADDRESSES_A)
+    expect(await DEFAULT_SUPPORT_ADDRESS_LOADER(ACCOUNT_B)).toEqual(ADDRESSES_B)
+    expect(clientA.listRecipientAddresses).toHaveBeenCalledTimes(1)
+    expect(clientB.listRecipientAddresses).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(clientForAccount).mock.calls.map(c => c[0].key)).toEqual(['acct-a', 'acct-b'])
+  })
+
+  it('still fails loudly when Zendesk answers with an empty listing', async () => {
+    // The real client, the real throw: an empty-array result would be a SILENT
+    // failure, making every ticket look single-recipient.
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => ({ recipient_addresses: [] }) })))
+    try {
+      await expect(DEFAULT_SUPPORT_ADDRESS_LOADER(ACCOUNT_A)).rejects.toThrow(
+        /no recipient addresses/
+      )
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('builds a cache around that loader', async () => {
     const routes = createEmailRoutes({ store: new EmailAccountStore([ACCOUNT_A]) })
     expect(routes).toHaveLength(1)
+    const listRecipientAddresses = vi.fn(async () => ADDRESSES_A)
+    vi.mocked(clientForAccount).mockImplementationOnce(
+      () => ({ listRecipientAddresses }) as unknown as ZendeskClient
+    )
     const cache = new SupportAddressCache(DEFAULT_SUPPORT_ADDRESS_LOADER)
-    await expect(cache.get(ACCOUNT_A)).rejects.toThrow(/Phase 10/)
+    expect(await cache.get(ACCOUNT_A)).toEqual(ADDRESSES_A)
   })
 
   it('accepts an injected cache and uses it instead of building one', async () => {
