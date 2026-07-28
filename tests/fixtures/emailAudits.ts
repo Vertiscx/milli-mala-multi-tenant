@@ -183,3 +183,20 @@ export const supportAddressesA: ZendeskRecipientAddress[] = [
   { id: 703, email: CC_SUPPORT.toLowerCase(), brand_id: BRAND_A },
   { id: 704, email: UNMAPPED_SUPPORT },
 ]
+
+/**
+ * Twelve support addresses on one brand, for the fan-out cap
+ * (`MAX_SPLITS_PER_EVENT` is 10). Not a probe shape — a mail loop or a
+ * mass-mailed address list is exactly the case the cap exists for, and it
+ * cannot be exercised with the four-address listing above.
+ */
+export const MANY_SUPPORT: string[] = Array.from(
+  { length: 12 },
+  (_, i) => `deild${String(i + 1).padStart(2, '0')}@stofnun.test`
+)
+
+export const supportAddressesMany: ZendeskRecipientAddress[] = MANY_SUPPORT.map((email, i) => ({
+  id: 800 + i,
+  email,
+  brand_id: BRAND_A,
+}))
