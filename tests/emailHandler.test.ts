@@ -280,9 +280,18 @@ describe('createEmailRoutes', () => {
   })
 
   it('dispatches through the route handler', async () => {
+    // Phase 10 registration churn, and the ONLY line of this file it touches.
+    // `createEmailRoutes` always supplies an `addressCache`, so the route table
+    // builds the real registry — and the splitter reports `skipped` for this
+    // single-recipient fixture, at zero client calls and zero cache loads. The
+    // four cases above call `handleEmailEvent` directly with no cache and are
+    // still `results: []`. Nothing about auth, validation or wiring changed.
     const routes = createEmailRoutes({ store: makeStore(), zendeskFactory })
     const res = await routes[0].handler(makeRequest({ account: 'acct-a', ticket_id: 9 }))
-    expect(res).toEqual({ status: 200, body: { ok: true, results: [] } })
+    expect(res).toEqual({
+      status: 200,
+      body: { ok: true, results: [{ inspector: 'ticket-split', outcome: 'skipped' }] },
+    })
   })
 
   it('still returns a route for an empty store — the zero-account decision lives in index.ts', () => {

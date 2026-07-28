@@ -7,7 +7,13 @@
 
 import { describe, it, expect, vi } from 'vitest'
 import { createHmac } from 'node:crypto'
-import { EMAIL_INSPECTORS, runInspectors, type Inspector } from '../src/services/email/inspectors/index.js'
+import {
+  EMAIL_INSPECTORS,
+  buildInspectors,
+  runInspectors,
+  type Inspector,
+} from '../src/services/email/inspectors/index.js'
+import { SupportAddressCache } from '../src/services/email/addressCache.js'
 import { handleEmailEvent } from '../src/services/email/handler.js'
 import { createEmailRoutes } from '../src/services/email/routes.js'
 import { EmailAccountStore } from '../src/services/email/accounts.js'
@@ -132,8 +138,32 @@ describe('runInspectors — ordered, sequential dispatch (SKEL-05)', () => {
     expect(await runInspectors(context(), [])).toEqual([])
   })
 
-  it('ships an EMPTY registry in this phase — the splitter registers in Phase 10', () => {
-    expect(EMAIL_INSPECTORS).toEqual([])
+  it('registers the ticket splitter as inspector #1, and ORDER is part of the contract', () => {
+    // The registry holds FACTORIES: the splitter needs a per-account address
+    // cache, and a module-level inspector object would have to reach for a
+    // module-level one (T-09-13).
+    expect(EMAIL_INSPECTORS).toHaveLength(1)
+    expect(typeof EMAIL_INSPECTORS[0]).toBe('function')
+
+    const stubCache = new SupportAddressCache(async () => [])
+    const built = EMAIL_INSPECTORS.map(factory => factory({ addressCache: stubCache }))
+    expect(built.map(i => i.name)).toEqual(['ticket-split'])
+
+    // buildInspectors is that same mapping, and preserves registry order.
+    expect(buildInspectors({ addressCache: stubCache }).map(i => i.name)).toEqual(['ticket-split'])
+  })
+
+  it('buildInspectors passes the deps straight to each factory, in order', () => {
+    const stubCache = new SupportAddressCache(async () => [])
+    const seen: string[] = []
+    const factory = (name: string) => (deps: { addressCache: SupportAddressCache }): Inspector => {
+      expect(deps.addressCache).toBe(stubCache)
+      seen.push(name)
+      return inspector(name)
+    }
+    const built = buildInspectors({ addressCache: stubCache }, [factory('one'), factory('two')])
+    expect(seen).toEqual(['one', 'two'])
+    expect(built.map(i => i.name)).toEqual(['one', 'two'])
   })
 })
 

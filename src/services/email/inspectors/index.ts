@@ -2,14 +2,20 @@
  * The inspector seam.
  *
  * An inspector is one independent reading of an email event: "does this ticket
- * need splitting?", "does this note need forwarding?". Phase 9 ships the seam
- * with an EMPTY registry — the whole point is that Phase 10's ticket-splitter
- * is written against a dispatch path that already exists, is already wired to
- * the outcome table, and already has its error isolation proven.
+ * need splitting?", "does this note need forwarding?". Phase 9 shipped the seam
+ * with an EMPTY registry — the whole point was that Phase 10's ticket-splitter
+ * would be written against a dispatch path that already existed, was already
+ * wired to the outcome table, and already had its error isolation proven.
+ * Phase 10 fills it.
  */
 
 import { classifyError } from '../outcomes.js'
 import type { EmailContext, InspectorResult } from '../types.js'
+import type { SupportAddressCache } from '../addressCache.js'
+// A VALUE import, and the only one in this file. The reverse direction is
+// type-only (`ticketSplit/index.ts` imports `Inspector` as a type), so no
+// runtime cycle exists.
+import { createTicketSplitInspector } from './ticketSplit/index.js'
 
 /**
  * One inspector. `applies` is a CHEAP, synchronous predicate over the context
@@ -23,12 +29,41 @@ export interface Inspector {
 }
 
 /**
- * The ordered registry. Empty in Phase 9 BY DESIGN, not by omission: the
- * ticket-splitter registers here in Phase 10. Order is part of the contract,
- * because inspectors write internal notes and those land on the ticket in
- * dispatch order.
+ * What every inspector needs built for it. One field today; it is an interface
+ * rather than a bare parameter so a second inspector can add its own dependency
+ * without changing the registry's shape.
  */
-export const EMAIL_INSPECTORS: Inspector[] = []
+export interface InspectorDeps {
+  addressCache: SupportAddressCache
+}
+
+/** An entry in the registry: a constructor, not a constructed inspector. */
+export type InspectorFactory = (deps: InspectorDeps) => Inspector
+
+/**
+ * The ordered registry — FACTORIES, not module-level inspector objects.
+ *
+ * Why the indirection: the splitter needs this account's `SupportAddressCache`,
+ * and `EmailContext` deliberately does not carry one. Phase 9 injects the cache
+ * per route table precisely so one account's support addresses can never answer
+ * another account's lookup (T-09-13); a module-level inspector object would
+ * have to reach for a module-level cache and reintroduce exactly that.
+ *
+ * Order is part of the contract, because inspectors write internal notes and
+ * those land on the ticket in dispatch order. The splitter is #1 and is
+ * currently the only member — `tests/emailInspector.test.ts` pins both facts, so
+ * a second inspector arriving later re-opens the ordering question deliberately
+ * rather than silently (T-10-16).
+ */
+export const EMAIL_INSPECTORS: InspectorFactory[] = [createTicketSplitInspector]
+
+/** Build the registry (or an injected subset of it) for one account's deps. */
+export function buildInspectors(
+  deps: InspectorDeps,
+  factories: readonly InspectorFactory[] = EMAIL_INSPECTORS
+): Inspector[] {
+  return factories.map(factory => factory(deps))
+}
 
 /**
  * Run the registry against one context, sequentially.

@@ -25,7 +25,7 @@ import { aggregateOutcome, classifyError, toHandlerResult } from './outcomes.js'
 import type { EmailOutcome } from './outcomes.js'
 import { clientForAccount } from './accounts.js'
 import { buildEmailContext } from './context.js'
-import { EMAIL_INSPECTORS, runInspectors } from './inspectors/index.js'
+import { buildInspectors, runInspectors } from './inspectors/index.js'
 import type { EmailRouteDeps, InspectorResult } from './types.js'
 
 const defaultLogger = createLogger('email')
@@ -139,7 +139,18 @@ export async function handleEmailEvent(req: BaseRequest, deps: EmailRouteDeps): 
       return finish('no_action', [])
     }
 
-    const results = await runInspectors(built.context, deps.inspectors ?? EMAIL_INSPECTORS)
+    // The default registry, built for THIS request's account cache.
+    //
+    // The `deps.addressCache ? … : []` arm is not defensive padding, and must
+    // not be "simplified" away: `EmailRouteDeps.addressCache` is optional,
+    // `createEmailRoutes` always supplies one, so a caller that supplies
+    // NEITHER a cache nor an explicit inspector list is asking for a no-op
+    // dispatch — which is exactly what the Phase 9 handler tests construct.
+    // Falling back to a live cache there would reach the network from a unit
+    // test; falling back to a shared one would reintroduce T-09-13.
+    const inspectors =
+      deps.inspectors ?? (deps.addressCache ? buildInspectors({ addressCache: deps.addressCache }) : [])
+    const results = await runInspectors(built.context, inspectors)
     return finish(aggregateOutcome(results), results)
   } catch (err) {
     const outcome = classifyError(err)

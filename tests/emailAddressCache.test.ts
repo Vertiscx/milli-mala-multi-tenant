@@ -252,12 +252,44 @@ function collectingLogger(): Logger & { calls: unknown[][] } {
 describe('A full request logs ticket ids and outcome codes only (T-09-12)', () => {
   it('logs no @ character and none of the fixture addresses or subject', async () => {
     const logger = collectingLogger()
+    // Phase 10: the registry is no longer empty, so this request now runs the
+    // FULL split path rather than dispatching nothing. The cache is injected
+    // over an in-memory loader (the live loader would reach the network), and
+    // the client stub carries every method the splitter calls. The proof gets
+    // strictly stronger — the addresses now flow through a ticket fetch, a
+    // create, two notes and a tag write, and still reach no log line.
     const routes = createEmailRoutes({
       store: new EmailAccountStore([ACCOUNT_A]),
       logger,
+      addressCache: new SupportAddressCache(loaderFor({ 'acct-a': ADDRESSES_A })),
       zendeskFactory: () => ({
         getTicketAudits: async () => [auditMultiRecipient],
         getUsersMany: async () => [],
+        getTicket: async (id: number) => ({
+          id,
+          subject: 'Fyrirspurn um lóðamörk',
+          status: 'new',
+          created_at: '2026-07-28T09:00:00Z',
+          // The receiving address, so the OTHER support address is the target.
+          recipient: ADDRESSES_A[0].email,
+          requester_id: 8801,
+          tags: [],
+          description: 'Góðan dag',
+        }),
+        getTicketComments: async () => [
+          {
+            id: 1,
+            public: true,
+            author_id: 8802,
+            created_at: '2026-07-28T09:00:00Z',
+            html_body: '<p>Góðan dag</p>',
+            body: 'Góðan dag',
+          },
+        ],
+        getTicketByExternalId: async () => null,
+        createTicket: async () => ({ id: 9001 }),
+        addTicketComment: async () => {},
+        addTicketTags: async () => {},
       }) as unknown as ZendeskClient,
     })
 
