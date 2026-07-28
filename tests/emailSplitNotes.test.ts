@@ -20,17 +20,17 @@ const CC = 'borgari@borgari.test'
 
 describe('composeSplitNote', () => {
   it('composes the recipient list and the origin reference, byte for byte', () => {
-    expect(composeSplitNote({ serviceAddresses: [A, B], endUserCcs: [] }, 171)).toBe(
+    expect(composeSplitNote({ serviceAddresses: [A, B], endUserCcs: [] }, { ticketId: 171, address: A })).toBe(
       'Þetta erindi var sent á fleiri en eitt þjónustunetfang í Zendesk:\n' +
       `- ${A}\n` +
       `- ${B}\n` +
       '\n' +
-      'Upprunalegt erindi: #171'
+      'Þetta erindi varð einnig til sem miði:\n- #171 (' + A + ')'
     )
   })
 
   it('inserts the CC block between the recipient list and the origin reference', () => {
-    expect(composeSplitNote({ serviceAddresses: [A, B], endUserCcs: [CC] }, 171)).toBe(
+    expect(composeSplitNote({ serviceAddresses: [A, B], endUserCcs: [CC] }, { ticketId: 171, address: A })).toBe(
       'Þetta erindi var sent á fleiri en eitt þjónustunetfang í Zendesk:\n' +
       `- ${A}\n` +
       `- ${B}\n` +
@@ -38,24 +38,24 @@ describe('composeSplitNote', () => {
       'Afrit sent á:\n' +
       `- ${CC}\n` +
       '\n' +
-      'Upprunalegt erindi: #171'
+      'Þetta erindi varð einnig til sem miði:\n- #171 (' + A + ')'
     )
   })
 
   it('emits no CC heading and no extra blank line when endUserCcs is empty', () => {
-    const note = composeSplitNote({ serviceAddresses: [A], endUserCcs: [] }, 9)
-    expect(note).toBe(`Þetta erindi var sent á fleiri en eitt þjónustunetfang í Zendesk:\n- ${A}\n\nUpprunalegt erindi: #9`)
+    const note = composeSplitNote({ serviceAddresses: [A], endUserCcs: [] }, { ticketId: 9, address: A })
+    expect(note).toBe(`Þetta erindi var sent á fleiri en eitt þjónustunetfang í Zendesk:\n- ${A}\n\nÞetta erindi varð einnig til sem miði:\n- #9 (${A})`)
     expect(note).not.toContain('Afrit sent á:')
     expect(note).not.toContain('\n\n\n')
   })
 
   it('has no trailing newline', () => {
-    const note = composeSplitNote({ serviceAddresses: [A], endUserCcs: [CC] }, 1)
+    const note = composeSplitNote({ serviceAddresses: [A], endUserCcs: [CC] }, { ticketId: 1, address: A })
     expect(note.endsWith('\n')).toBe(false)
   })
 
   it('round-trips the Icelandic characters in its own headings', () => {
-    const note = composeSplitNote({ serviceAddresses: [A], endUserCcs: [CC] }, 1)
+    const note = composeSplitNote({ serviceAddresses: [A], endUserCcs: [CC] }, { ticketId: 1, address: A })
     // ó, þ and í all come from the recipient heading ("þjónustunetfang í Zendesk").
     // ð left the headings with the 2026-07-28 rewording; it is still covered by
     // the failure-detail round-trip case below.
@@ -84,7 +84,7 @@ describe('composeSplitNote', () => {
   })
 
   it('carries no English heading and no To/Cc grouping', () => {
-    const note = composeSplitNote({ serviceAddresses: [A, B], endUserCcs: [CC] }, 171)
+    const note = composeSplitNote({ serviceAddresses: [A, B], endUserCcs: [CC] }, { ticketId: 171, address: A })
     expect(note).not.toMatch(/Til:/)
     expect(note).not.toMatch(/Split from ticket/)
     expect(note).not.toMatch(/^Recipients:/m)
@@ -183,7 +183,7 @@ describe('composeOriginNote', () => {
 
   it('carries no origin reference — it is on the split note only', () => {
     const note = composeOriginNote({ serviceAddresses: [A], endUserCcs: [] }, [{ ticketId: 1, address: A }], [])
-    expect(note).not.toContain('Upprunalegt erindi')
+    expect(note).not.toContain('Upprunalegt erindi')  // heading is gone by design (2026-07-28)
   })
 
   it('joins blocks with exactly one blank line and leaves no trailing newline', () => {
@@ -230,7 +230,7 @@ describe('the viðhengi block (Phase 11)', () => {
   })
 
   it('leaves composeSplitNote byte-identical when the parameter is omitted or empty', () => {
-    const args = [{ serviceAddresses: [A, B], endUserCcs: [CC] }, 171] as const
+    const args = [{ serviceAddresses: [A, B], endUserCcs: [CC] }, { ticketId: 171, address: A }] as const
     expect(composeSplitNote(...args, [])).toBe(composeSplitNote(...args))
     expect(composeSplitNote(...args)).toBe(
       'Þetta erindi var sent á fleiri en eitt þjónustunetfang í Zendesk:\n' +
@@ -240,7 +240,8 @@ describe('the viðhengi block (Phase 11)', () => {
       'Afrit sent á:\n' +
       `- ${CC}\n` +
       '\n' +
-      'Upprunalegt erindi: #171'
+      'Þetta erindi varð einnig til sem miði:\n' +
+      `- #171 (${A})`
     )
   })
 
@@ -255,7 +256,7 @@ describe('the viðhengi block (Phase 11)', () => {
 
   it('places the block between the recipients and the origin reference on the split note', () => {
     expect(
-      composeSplitNote({ serviceAddresses: [A], endUserCcs: [] }, 171, [capped, failedFile])
+      composeSplitNote({ serviceAddresses: [A], endUserCcs: [] }, { ticketId: 171, address: A }, [capped, failedFile])
     ).toBe(
       'Þetta erindi var sent á fleiri en eitt þjónustunetfang í Zendesk:\n' +
       `- ${A}\n` +
@@ -264,13 +265,13 @@ describe('the viðhengi block (Phase 11)', () => {
       '- umsókn.pdf (viðhengi yfir mörkum)\n' +
       '- fylgiskjal.docx (viðhengi tókst ekki að afrita)\n' +
       '\n' +
-      'Upprunalegt erindi: #171'
+      'Þetta erindi varð einnig til sem miði:\n- #171 (' + A + ')'
     )
   })
 
   it('appends the detail after the label when one is supplied', () => {
     expect(
-      composeSplitNote({ serviceAddresses: [A], endUserCcs: [] }, 9, [
+      composeSplitNote({ serviceAddresses: [A], endUserCcs: [] }, { ticketId: 9, address: A }, [
         { filename: 'stórt.pdf', reason: 'attachment_failed', detail: 'download status 404' },
       ])
     ).toBe(
@@ -280,7 +281,8 @@ describe('the viðhengi block (Phase 11)', () => {
       'Viðhengi sem fylgdu ekki með:\n' +
       '- stórt.pdf (viðhengi tókst ekki að afrita: download status 404)\n' +
       '\n' +
-      'Upprunalegt erindi: #9'
+      'Þetta erindi varð einnig til sem miði:\n' +
+      `- #9 (${A})`
     )
   })
 
@@ -321,7 +323,7 @@ describe('the viðhengi block (Phase 11)', () => {
   })
 
   it('round-trips every Icelandic character in the heading and both labels', () => {
-    const note = composeSplitNote({ serviceAddresses: [A], endUserCcs: [] }, 1, [capped, failedFile])
+    const note = composeSplitNote({ serviceAddresses: [A], endUserCcs: [] }, { ticketId: 1, address: A }, [capped, failedFile])
     expect(note).toContain('Viðhengi sem fylgdu ekki með:')
     expect(note).toContain('viðhengi yfir mörkum')
     expect(note).toContain('viðhengi tókst ekki að afrita')
@@ -330,7 +332,7 @@ describe('the viðhengi block (Phase 11)', () => {
   })
 
   it('passes an Icelandic filename through unmangled', () => {
-    const note = composeSplitNote({ serviceAddresses: [A], endUserCcs: [] }, 1, [
+    const note = composeSplitNote({ serviceAddresses: [A], endUserCcs: [] }, { ticketId: 1, address: A }, [
       { filename: 'þðæöáíóú.pdf', reason: 'attachment_capped' },
     ])
     expect(note).toContain('- þðæöáíóú.pdf (viðhengi yfir mörkum)')

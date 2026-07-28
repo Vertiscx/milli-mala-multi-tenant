@@ -111,21 +111,22 @@ function attachmentFailureLine(failure: AttachmentFailure): string {
 /**
  * The note posted on each newly created split ticket.
  *
- * `attachmentFailures` is LAST and OPTIONAL, defaulting to `[]`, so every
- * Phase 10 byte-pinned expectation keeps passing unmodified: with nothing to
- * report, `block()` contributes nothing and the output is byte-identical.
- * The viðhengi block sits BEFORE the origin reference so that reference stays
- * the last line an agent reads.
+ * The last block deliberately mirrors the origin note\'s "varð einnig til sem
+ * miði" heading rather than calling the sibling "upprunalegt" (original):
+ * which ticket Zendesk processed first is an accident of delivery order — to
+ * the sender every service address was an equal recipient (operator decision,
+ * 2026-07-28). `attachmentFailures` is OPTIONAL, defaulting to `[]`, so with
+ * nothing to report `block()` contributes nothing.
  */
 export function composeSplitNote(
   recipients: NoteRecipients,
-  originTicketId: number,
+  origin: CreatedSplit,
   attachmentFailures: AttachmentFailure[] = []
 ): string {
   return [
     ...recipientBlocks(recipients),
     ...block(HEADING_ATTACHMENTS, attachmentFailures.map(attachmentFailureLine)),
-    `Upprunalegt erindi: #${originTicketId}`,
+    ...block(HEADING_CREATED, [`#${origin.ticketId} (${origin.address})`]),
   ].join('\n\n')
 }
 

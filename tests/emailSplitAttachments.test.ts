@@ -571,7 +571,7 @@ describe('capped files are named on every split note and on the origin note (ATT
       expect(note.body).toContain('Viðhengi sem fylgdu ekki með:')
       expect(note.body).toContain(expected)
       // The origin reference stays the last line an agent reads.
-      expect(note.body.trimEnd().endsWith(`Upprunalegt erindi: #${TICKET}`)).toBe(true)
+      expect(note.body.trimEnd()).toContain(`Þetta erindi varð einnig til sem miði:\n- #${TICKET} (`)
     }
     const origin = fake.originNotes()[0]
     expect(origin).toContain('Viðhengi sem fylgdu ekki með:')

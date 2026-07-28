@@ -574,7 +574,7 @@ async function runSplit(
     // by an agent, and it is not a log.
     await ctx.zendesk.addTicketComment(
       newId,
-      composeSplitNote(noteRecipients, ctx.ticketId, [...attachmentFailures, ...targetAttachments]),
+      composeSplitNote(noteRecipients, { ticketId: ctx.ticketId, address: receiving }, [...attachmentFailures, ...targetAttachments]),
       { timeoutMs: timeoutMs() }
     )
   }
