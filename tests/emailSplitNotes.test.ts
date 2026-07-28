@@ -8,6 +8,7 @@
 
 import { describe, it, expect } from 'vitest'
 import {
+  ATTACHMENT_FAILURE_LABELS,
   SPLIT_FAILURE_LABELS,
   composeOriginNote,
   composeSplitNote,
@@ -212,5 +213,124 @@ describe('SPLIT_FAILURE_LABELS', () => {
       permanent_error: 'varanleg villa frá Zendesk',
       fanout_capped: 'fjöldatakmörkum náð',
     })
+  })
+})
+
+describe('the viðhengi block (Phase 11)', () => {
+  const capped = { filename: 'umsókn.pdf', reason: 'attachment_capped' as const }
+  const failedFile = { filename: 'fylgiskjal.docx', reason: 'attachment_failed' as const }
+
+  it('maps the two attachment reasons to their exact Icelandic labels', () => {
+    expect(ATTACHMENT_FAILURE_LABELS).toEqual({
+      attachment_capped: 'viðhengi yfir mörkum',
+      attachment_failed: 'viðhengi tókst ekki að afrita',
+    })
+  })
+
+  it('leaves composeSplitNote byte-identical when the parameter is omitted or empty', () => {
+    const args = [{ serviceAddresses: [A, B], endUserCcs: [CC] }, 171] as const
+    expect(composeSplitNote(...args, [])).toBe(composeSplitNote(...args))
+    expect(composeSplitNote(...args)).toBe(
+      'Móttakendur þessa erindis:\n' +
+      `- ${A}\n` +
+      `- ${B}\n` +
+      '\n' +
+      'Afrit (almennir viðtakendur):\n' +
+      `- ${CC}\n` +
+      '\n' +
+      'Upprunalegt erindi: #171'
+    )
+  })
+
+  it('leaves composeOriginNote byte-identical when the parameter is omitted or empty', () => {
+    const args = [
+      { serviceAddresses: [A], endUserCcs: [] },
+      [{ ticketId: 900, address: B }],
+      [{ address: B, reason: 'brand_unresolved' as const }],
+    ] as const
+    expect(composeOriginNote(...args, [])).toBe(composeOriginNote(...args))
+  })
+
+  it('places the block between the recipients and the origin reference on the split note', () => {
+    expect(
+      composeSplitNote({ serviceAddresses: [A], endUserCcs: [] }, 171, [capped, failedFile])
+    ).toBe(
+      'Móttakendur þessa erindis:\n' +
+      `- ${A}\n` +
+      '\n' +
+      'Viðhengi sem fylgdu ekki með:\n' +
+      '- umsókn.pdf (viðhengi yfir mörkum)\n' +
+      '- fylgiskjal.docx (viðhengi tókst ekki að afrita)\n' +
+      '\n' +
+      'Upprunalegt erindi: #171'
+    )
+  })
+
+  it('appends the detail after the label when one is supplied', () => {
+    expect(
+      composeSplitNote({ serviceAddresses: [A], endUserCcs: [] }, 9, [
+        { filename: 'stórt.pdf', reason: 'attachment_failed', detail: 'download status 404' },
+      ])
+    ).toBe(
+      'Móttakendur þessa erindis:\n' +
+      `- ${A}\n` +
+      '\n' +
+      'Viðhengi sem fylgdu ekki með:\n' +
+      '- stórt.pdf (viðhengi tókst ekki að afrita: download status 404)\n' +
+      '\n' +
+      'Upprunalegt erindi: #9'
+    )
+  })
+
+  it('places the block last on the origin note, after created and failed', () => {
+    expect(
+      composeOriginNote(
+        { serviceAddresses: [A, B], endUserCcs: [] },
+        [{ ticketId: 900, address: B }],
+        [{ address: A, reason: 'fanout_capped' }],
+        [capped]
+      )
+    ).toBe(
+      'Móttakendur þessa erindis:\n' +
+      `- ${A}\n` +
+      `- ${B}\n` +
+      '\n' +
+      'Afrit erindis stofnuð:\n' +
+      `- #900 (${B})\n` +
+      '\n' +
+      'Ekki tókst að stofna erindi fyrir:\n' +
+      `- ${A} (fjöldatakmörkum náð)\n` +
+      '\n' +
+      'Viðhengi sem fylgdu ekki með:\n' +
+      '- umsókn.pdf (viðhengi yfir mörkum)'
+    )
+  })
+
+  it('emits no heading when the list is empty and no triple newline anywhere', () => {
+    const note = composeOriginNote(
+      { serviceAddresses: [A], endUserCcs: [] },
+      [{ ticketId: 1, address: A }],
+      [],
+      []
+    )
+    expect(note).not.toContain('Viðhengi sem fylgdu ekki með:')
+    expect(note).not.toContain('\n\n\n')
+    expect(note.endsWith('\n')).toBe(false)
+  })
+
+  it('round-trips every Icelandic character in the heading and both labels', () => {
+    const note = composeSplitNote({ serviceAddresses: [A], endUserCcs: [] }, 1, [capped, failedFile])
+    expect(note).toContain('Viðhengi sem fylgdu ekki með:')
+    expect(note).toContain('viðhengi yfir mörkum')
+    expect(note).toContain('viðhengi tókst ekki að afrita')
+    expect(note).not.toMatch(/Attachments/)
+    expect(note).not.toMatch(/vidhengi/)
+  })
+
+  it('passes an Icelandic filename through unmangled', () => {
+    const note = composeSplitNote({ serviceAddresses: [A], endUserCcs: [] }, 1, [
+      { filename: 'þðæöáíóú.pdf', reason: 'attachment_capped' },
+    ])
+    expect(note).toContain('- þðæöáíóú.pdf (viðhengi yfir mörkum)')
   })
 })
