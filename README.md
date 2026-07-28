@@ -184,7 +184,15 @@ Three properties are worth stating because they constrain operations:
   than silently dropped, and a run that exhausts its budget answers `409` so Zendesk
   redelivers; the resumed delivery reads back each split's `external_id` and skips the ones
   that already exist, so no event can loop forever without finishing.
-- **Attachments are not yet forwarded to the splits.** That arrives in a later phase.
+- **The citizen's attachments ride on each split's first comment.** They are downloaded once
+  and re-uploaded per split, because a Zendesk upload token cannot be spent on a second
+  ticket. Only the citizen's FIRST comment is copied — an agent's later reply, which may be
+  addressed to a different institution, is never re-sent. Files that exceed the caps
+  (`EMAIL_SPLIT_MAX_ATTACHMENT_FILES` / `EMAIL_SPLIT_MAX_ATTACHMENT_BYTES`, see DEPLOYMENT.md)
+  or that fail to copy are NAMED in the Icelandic internal note under
+  `Viðhengi sem fylgdu ekki með:`, on both the split and the original, rather than dropped
+  silently — the original ticket still holds them, so an agent can forward them by hand. An
+  upload failure degrades that one split to attachment-free; the split is still created.
 
 ### Audit endpoint
 

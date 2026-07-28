@@ -38,7 +38,14 @@ import {
 } from '../src/platform/webhookAuth.js'
 import type { BaseRequest } from '../src/platform/http/routes.js'
 import type { ZendeskClient } from '../src/platform/zendesk.js'
-import type { Logger, ZendeskAudit, ZendeskComment, ZendeskTicket } from '../src/platform/types.js'
+import type {
+  AttachmentsResult,
+  Logger,
+  ZendeskAttachment,
+  ZendeskAudit,
+  ZendeskComment,
+  ZendeskTicket,
+} from '../src/platform/types.js'
 import type { EmailAccountConfig, EmailContext, InspectorResult } from '../src/services/email/types.js'
 import {
   auditTenSupportTargets,
@@ -81,6 +88,36 @@ const comments: ZendeskComment[] = [
   },
 ]
 
+/**
+ * Phase 11 additions to this file are ADDITIVE. Every Phase 10 case below uses
+ * the attachment-free `comments` fixture above, so the orchestrator's
+ * `comments[0].attachments` guard keeps their call sequences byte-identical —
+ * no existing case was edited.
+ */
+function attachment(name: string, size = 1024): ZendeskAttachment {
+  return {
+    id: 600 + name.length,
+    file_name: name,
+    content_url: `https://sub-a.zendesk.com/attachments/${encodeURIComponent(name)}`,
+    content_type: 'application/pdf',
+    size,
+  }
+}
+
+/** Two ordinary citizen documents. */
+const TWO_FILES = [attachment('umsokn.pdf'), attachment('fylgiskjal.pdf')]
+
+/**
+ * The SC-4 worst case: the cap-shaped set — `DEFAULT_MAX_ATTACHMENT_FILES`
+ * files whose DECLARED sizes sum to `DEFAULT_MAX_ATTACHMENT_BYTES`. The bytes
+ * are declared rather than materialised: enforcing them is the platform layer's
+ * job and `tests/zendesk.test.ts` already pins it, while allocating 5 MB of
+ * buffers here would only slow the suite down.
+ */
+const CAP_SHAPED_FILES = Array.from({ length: 8 }, (_, i) =>
+  attachment(`fylgiskjal-${i + 1}.pdf`, 655_360)
+)
+
 interface Call {
   method: string
   args: unknown[]
@@ -99,6 +136,10 @@ interface FakeOptions {
   onCreate?: (recipient: string, ordinal: number) => Error | undefined
   throwOn?: Partial<Record<string, Error>>
   onCall?: (call: Call) => void
+  /** Attachments on `comments[0]`. Absent ⇒ the Phase 10 attachment-free shape. */
+  attachments?: ZendeskAttachment[]
+  /** Return an Error to make the Nth `uploadAttachment` of the process throw. */
+  onUpload?: (ordinal: number) => Error | undefined
 }
 
 const conflict = (): Error =>
@@ -117,6 +158,8 @@ class FakeZendesk {
   readonly invisible = new Set<string>()
   readonly originTags: string[] = []
   createCount = 0
+  uploadCount = 0
+  private tokenSeq = 0
   private nextId = 9000
 
   constructor(private readonly opts: FakeOptions) {}
@@ -150,6 +193,19 @@ class FakeZendesk {
 
   callsOf(method: string, from = 0): Call[] {
     return this.calls.slice(from).filter(c => c.method === method)
+  }
+
+  /** `(body, opts)` of every recorded create — the header proof reads this. */
+  createCalls(from = 0): { body: Record<string, unknown>; opts: { idempotencyKey?: string } }[] {
+    return this.callsOf('createTicket', from).map(c => ({
+      body: c.args[0] as Record<string, unknown>,
+      opts: c.args[1] as { idempotencyKey?: string },
+    }))
+  }
+
+  /** The `uploads` array of a recorded create body, or undefined when absent. */
+  static uploadsOf(body: Record<string, unknown>): string[] | undefined {
+    return (body.comment as { uploads?: string[] }).uploads
   }
 
   /** Notes posted on the ORIGINAL ticket, i.e. origin notes. */
@@ -186,7 +242,45 @@ class FakeZendesk {
       },
       async getTicketComments(ticketId: number, o: { timeoutMs?: number } = {}) {
         self.record('getTicketComments', [ticketId, o])
-        return comments
+        return self.opts.attachments
+          ? [{ ...comments[0], attachments: self.opts.attachments }]
+          : comments
+      },
+      async fetchAttachments(
+        cs: ZendeskComment[],
+        o: { maxFiles?: number; maxTotalBytes?: number } = {}
+      ): Promise<AttachmentsResult> {
+        self.record('fetchAttachments', [cs, o])
+        const all = cs.flatMap(c => c.attachments ?? [])
+        const downloaded = all.slice(0, o.maxFiles ?? 50).map(a => ({
+          filename: a.file_name,
+          contentType: a.content_type,
+          size: a.size,
+          data: Buffer.from(`bytes:${a.file_name}`),
+        }))
+        Object.defineProperty(downloaded, 'failed', {
+          value: all.slice(o.maxFiles ?? 50).map(a => ({
+            filename: a.file_name,
+            reason: 'file count limit reached',
+          })),
+          enumerable: false,
+          configurable: true,
+          writable: true,
+        })
+        return downloaded as AttachmentsResult
+      },
+      async uploadAttachment(
+        data: Buffer,
+        filename: string,
+        contentType: string,
+        o: { token?: string; timeoutMs?: number } = {}
+      ): Promise<string> {
+        self.record('uploadAttachment', [data, filename, contentType, o])
+        const failure = self.opts.onUpload?.(++self.uploadCount)
+        if (failure) throw failure
+        // A `?token=` request answers with that SAME token — which is what
+        // makes one bundling sequence exactly one token.
+        return o.token ?? `tok-${++self.tokenSeq}`
       },
       async getTicketByExternalId(externalId: string, o: { timeoutMs?: number } = {}) {
         // The answer comes out of the double's OWN index, and the index as it
@@ -685,6 +779,257 @@ describe('COMPOSED — deadline at target 8 of 10, then a redelivery that finish
     for (const split of fake.splits.values()) {
       expect(notes[0]).toContain(`#${split.id} (${split.recipient})`)
     }
+    expect(fake.originTags).toEqual(['split_origin'])
+  })
+})
+
+// ─── Phase 11: the crash/resume interplay WITH attachments ──────────────────
+
+describe('an attachment-carrying crash resumes to exactly N splits, on external_id alone', () => {
+  const TICKET = auditThreeSupportRecipients.ticket_id!
+  const RECEIVING = MANY_SUPPORT[0]
+  const TARGETS = MANY_SUPPORT.slice(1, 4)
+
+  function scenario() {
+    let failThirdCreate = true
+    const fake = new FakeZendesk({
+      audit: auditThreeSupportRecipients,
+      ticketId: TICKET,
+      recipient: RECEIVING,
+      attachments: TWO_FILES,
+      onCreate: (_recipient, ordinal) =>
+        failThirdCreate && ordinal === 3
+          ? new Error('Zendesk API error: 503 - upstream unavailable')
+          : undefined,
+    })
+    return { fake, cache: cacheOf(), heal: () => { failThirdCreate = false } }
+  }
+
+  it('the crashed run leaves two splits WITH attachments and no completion marker', async () => {
+    const { fake, cache } = scenario()
+
+    const result = await deliverOverHttp(fake, cache, TICKET)
+
+    expect(result.outcome).toBe('resumable')
+    expect(fake.splits.size).toBe(2)
+    expect(fake.count('fetchAttachments')).toBe(1)
+    // Three targets were attempted, so three bundling sequences were spent.
+    expect(fake.count('uploadAttachment')).toBe(6)
+    for (const call of fake.createCalls()) {
+      expect(FakeZendesk.uploadsOf(call.body)).toHaveLength(1)
+    }
+    expect(fake.originNotes()).toHaveLength(0)
+    expect(fake.originTags).toEqual([])
+  })
+
+  it('the redelivery uploads for the ONE remaining target and no other', async () => {
+    const { fake, cache, heal } = scenario()
+    await deliverOverHttp(fake, cache, TICKET)
+    heal()
+    const mark = fake.calls.length
+
+    const result = await deliverOverHttp(fake, cache, TICKET)
+
+    expect(result.outcome).toBe('completed')
+    // The two pre-flight hits cost ZERO uploads and ZERO creates (T-11-11).
+    expect(fake.count('createTicket', mark)).toBe(1)
+    expect(fake.count('uploadAttachment', mark)).toBe(2)
+    expect(fake.count('fetchAttachments', mark)).toBe(1)
+    const resumed = fake.createCalls(mark)[0]
+    expect(resumed.body.recipient).toBe(TARGETS[2])
+    expect(FakeZendesk.uploadsOf(resumed.body)).toHaveLength(1)
+  })
+
+  it('yields three distinct splits, one per address, and no duplicate', async () => {
+    const { fake, cache, heal } = scenario()
+    await deliverOverHttp(fake, cache, TICKET)
+    heal()
+    await deliverOverHttp(fake, cache, TICKET)
+
+    expect(new Set([...fake.splits.values()].map(s => s.id)).size).toBe(3)
+    expect(new Set([...fake.splits.values()].map(s => s.recipient))).toEqual(new Set(TARGETS))
+    expect(fake.originTags).toEqual(['split_origin'])
+  })
+
+  it('EVERY attachment-carrying create was made with NO Idempotency-Key', async () => {
+    const { fake, cache, heal } = scenario()
+    await deliverOverHttp(fake, cache, TICKET)
+    heal()
+    await deliverOverHttp(fake, cache, TICKET)
+
+    const withUploads = fake.createCalls().filter(c => FakeZendesk.uploadsOf(c.body) !== undefined)
+    // Four attempts: three on the crashed run, one on the resumed one.
+    expect(withUploads).toHaveLength(4)
+    for (const call of withUploads) expect(call.opts.idempotencyKey).toBeUndefined()
+  })
+
+  it('an attachment-FREE run in the same suite still sends the header — the omission is not global', async () => {
+    const fake = new FakeZendesk({
+      audit: auditThreeSupportRecipients,
+      ticketId: TICKET,
+      recipient: RECEIVING,
+    })
+
+    await deliverOverHttp(fake, cacheOf(), TICKET)
+
+    const calls = fake.createCalls()
+    expect(calls).toHaveLength(3)
+    for (const call of calls) {
+      expect(FakeZendesk.uploadsOf(call.body)).toBeUndefined()
+      expect(call.opts.idempotencyKey).toBe(keyFor(TICKET, String(call.body.recipient)))
+    }
+  })
+
+  it('external_id is present on every attachment-carrying create and identical across runs', async () => {
+    const { fake, cache, heal } = scenario()
+    await deliverOverHttp(fake, cache, TICKET)
+    heal()
+    await deliverOverHttp(fake, cache, TICKET)
+
+    const attempts = fake.createCalls().filter(c => c.body.recipient === TARGETS[2])
+    expect(attempts).toHaveLength(2)
+    expect(new Set(attempts.map(c => c.body.external_id)).size).toBe(1)
+    expect(attempts[0].body.external_id).toBe(keyFor(TICKET, TARGETS[2]))
+    // …and neither attempt carried a header to fall back on.
+    for (const call of attempts) expect(call.opts.idempotencyKey).toBeUndefined()
+  })
+
+  it('a redelivery after the 2 h window lapsed still creates no fourth ticket', async () => {
+    let failTag = true
+    const fake = new FakeZendesk({
+      audit: auditThreeSupportRecipients,
+      ticketId: TICKET,
+      recipient: RECEIVING,
+      attachments: TWO_FILES,
+      onCall: call => {
+        if (failTag && call.method === 'addTicketTags') {
+          throw new Error('Zendesk API error: 502 - gateway')
+        }
+      },
+    })
+    const cache = cacheOf()
+
+    const first = await deliverOverHttp(fake, cache, TICKET)
+    expect(first.outcome).toBe('resumable')
+    expect(fake.splits.size).toBe(3)
+
+    // The window lapses; the durable external-id index is untouched. For an
+    // attachment-carrying create the window never held anything anyway — no
+    // header was ever sent — which is exactly the point being proved.
+    fake.lapseIdempotencyWindow()
+    expect(fake.window.size).toBe(0)
+    expect(fake.externalIds.size).toBe(3)
+    failTag = false
+    const mark = fake.calls.length
+
+    const second = await deliverOverHttp(fake, cache, TICKET)
+
+    expect(second.outcome).toBe('completed')
+    expect(fake.count('createTicket', mark)).toBe(0)
+    expect(fake.count('uploadAttachment', mark)).toBe(0)
+    expect(fake.splits.size).toBe(3)
+    expect(fake.originTags).toEqual(['split_origin'])
+  })
+
+  it('a 409 from a simultaneous delivery is named in the note and the run completes (LD-02)', async () => {
+    const contested = TARGETS[1]
+    const fake = new FakeZendesk({
+      audit: auditThreeSupportRecipients,
+      ticketId: TICKET,
+      recipient: RECEIVING,
+      attachments: TWO_FILES,
+      onCreate: recipient => (recipient === contested ? conflict() : undefined),
+    })
+    const winnerId = fake.createInvisible(contested)
+
+    const result = await deliverOverHttp(fake, cacheOf(), TICKET)
+
+    expect(result.outcome).toBe('completed')
+    const note = fake.originNotes()[0]
+    expect(note).toContain(`${contested} (varanleg villa frá Zendesk: 409)`)
+    const forContested = [...fake.splits.values()].filter(s => s.recipient === contested)
+    expect(forContested.map(s => s.id)).toEqual([winnerId])
+    expect(fake.originTags).toEqual(['split_origin'])
+  })
+})
+
+// ─── SC-4: the worst case — ten targets x the cap-shaped attachment set ─────
+
+describe('WORST CASE — ten targets, 8 files / 5 MB, deadline inside an upload sequence (SC-4)', () => {
+  const TICKET = auditTenSupportTargets.ticket_id!
+  const TARGETS = MANY_SUPPORT.slice(1, 11)
+
+  /**
+   * One delivery with a fresh budget that trips `SPLIT_DEADLINE_MS` on the Nth
+   * upload OF THIS RUN. Wall-clock timing is never asserted — real upload
+   * latency is a Phase 12 measurement (RESEARCH A1); what is assertable here is
+   * that the run answers before the injected deadline rather than hanging, and
+   * that it leaves nothing half-written.
+   */
+  const deliverWithBudget = (fake: FakeZendesk, tripOnUpload: number) => {
+    let clock = START
+    let uploads = 0
+    trip.current = () => {
+      uploads += 1
+      if (uploads === tripOnUpload) clock = START + SPLIT_DEADLINE_MS + 1
+    }
+    return createTicketSplitInspector({ addressCache: cacheOf(), now: () => clock }).run(
+      makeCtx(fake, auditTenSupportTargets)
+    )
+  }
+  const trip: { current: () => void } = { current: () => {} }
+
+  const makeFake = (): FakeZendesk =>
+    new FakeZendesk({
+      audit: auditTenSupportTargets,
+      ticketId: TICKET,
+      recipient: MANY_SUPPORT[0],
+      attachments: CAP_SHAPED_FILES,
+      onCall: call => {
+        if (call.method === 'uploadAttachment') trip.current()
+      },
+    })
+
+  it('returns resumable with the cut target untouched, then completes across redeliveries', async () => {
+    const fake = makeFake()
+
+    // Targets 1 and 2 cost 8 uploads each; the deadline trips inside target 3's
+    // fourth upload, so target 3 is abandoned before any create.
+    const first = await deliverWithBudget(fake, 20)
+
+    expect(first.outcome).toBe('resumable')
+    expect(first.detail).toMatchObject({ reason: 'deadline', step: 'split_uploads', created: 2 })
+    expect(fake.count('createTicket')).toBe(2)
+    expect(fake.createCalls().map(c => c.body.recipient)).toEqual(TARGETS.slice(0, 2))
+    // No target is half-attached, and none was created attachment-free merely
+    // because the budget ran out (T-11-13).
+    for (const call of fake.createCalls()) {
+      expect(FakeZendesk.uploadsOf(call.body)).toHaveLength(1)
+    }
+    expect(fake.originNotes()).toHaveLength(0)
+    expect(fake.originTags).toEqual([])
+
+    // ── Successive redeliveries, each with a fresh clock and the same budget.
+    let result = first
+    let deliveries = 1
+    while (result.outcome === 'resumable' && deliveries < 10) {
+      result = await deliverWithBudget(fake, 20)
+      deliveries += 1
+    }
+
+    expect(result).toEqual({
+      inspector: NAME,
+      outcome: 'completed',
+      detail: { created: 10, failed: 0 },
+    })
+    // Strict progress: no livelock, and comfortably inside the bound.
+    expect(deliveries).toBeLessThanOrEqual(6)
+    expect(new Set([...fake.splits.values()].map(s => s.id)).size).toBe(10)
+    expect(new Set([...fake.splits.values()].map(s => s.recipient))).toEqual(new Set(TARGETS))
+    // Every one of the ten carries its attachments.
+    const successful = fake.createCalls().filter(c => FakeZendesk.uploadsOf(c.body) !== undefined)
+    expect(successful).toHaveLength(10)
+    expect(fake.originNotes()).toHaveLength(1)
     expect(fake.originTags).toEqual(['split_origin'])
   })
 })

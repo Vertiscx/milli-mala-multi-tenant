@@ -427,6 +427,16 @@ archive tenants, because it is keyed on its own **account registry** rather than
 | `EMAIL_<KEY>_ZENDESK_WEBHOOK_SECRET` | Yes, per listed key | HMAC secret for that account's webhook (≥ 32 characters) |
 | `EMAIL_<KEY>_NAME` | No | Display name; defaults to the key |
 | `EMAIL_<KEY>_AUTH_TYPE` | No | Defaults to `api_token`, the only type supported today |
+| `EMAIL_SPLIT_MAX_ATTACHMENT_FILES` | No | Max files copied onto each split, default `8`. **Must be ≤ 9**: Zendesk allows 10 requests per minute per upload for uploads not yet associated with a ticket, and files bundled under one token each cost a request against that one upload. A higher value is refused at startup. |
+| `EMAIL_SPLIT_MAX_ATTACHMENT_BYTES` | No | Max TOTAL bytes across all files copied onto a split, default `5242880` (5 MB). |
+
+Both attachment caps are **service-level, not per account** — they carry no `<KEY>` infix and
+apply to every account this container serves. There is no driver for per-institution variance
+in a byte budget, and three copies of one number would be three chances to misconfigure one of
+them. A malformed value (anything that is not a positive integer) **fails container startup**
+rather than silently falling back to the default, the same posture as the account config.
+Files stopped by either cap are named in the Icelandic internal note on the split and on the
+original ticket, never dropped silently.
 
 `<KEY>` is the account key uppercased with every non-alphanumeric character replaced by an
 underscore, so the key `foo-bar` reads `EMAIL_FOO_BAR_*`. Account keys are operator-chosen

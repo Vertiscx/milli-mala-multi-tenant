@@ -20,7 +20,7 @@ import {
 import type { BaseRequest } from '../src/platform/http/routes.js'
 import type { HandlerResult } from '../src/platform/types.js'
 import type { ZendeskClient } from '../src/platform/zendesk.js'
-import type { Logger, ZendeskAudit, ZendeskComment, ZendeskRecipientAddress, ZendeskTicket, ZendeskUser } from '../src/platform/types.js'
+import type { AttachmentsResult, Logger, ZendeskAttachment, ZendeskAudit, ZendeskComment, ZendeskRecipientAddress, ZendeskTicket, ZendeskUser } from '../src/platform/types.js'
 import type { EmailAccountConfig, InspectorResult } from '../src/services/email/types.js'
 import {
   auditAllFailingRecipients,
@@ -97,11 +97,21 @@ interface StubOptions {
   createResult?: (recipient: string) => number | Error
   users?: ZendeskUser[]
   throwOn?: Partial<Record<string, Error>>
+  /**
+   * Phase 11, ADDITIVE: attachments on `comments[0]`. Every Phase 10 case above
+   * omits it and keeps the attachment-free fixture, so the orchestrator's
+   * `comments[0].attachments` guard leaves their call sequences identical.
+   */
+  attachments?: ZendeskAttachment[]
+  /** Return an Error to make the Nth `uploadAttachment` throw. */
+  onUpload?: (ordinal: number) => Error | undefined
 }
 
 function stubZendesk(opts: StubOptions): { zendesk: ZendeskClient; calls: Call[] } {
   const calls: Call[] = []
   let nextId = 9000
+  let uploads = 0
+  let tokenSeq = 0
 
   const record = (method: string, ...args: unknown[]): void => {
     calls.push({ method, args })
@@ -129,7 +139,36 @@ function stubZendesk(opts: StubOptions): { zendesk: ZendeskClient; calls: Call[]
     },
     async getTicketComments(ticketId: number, o: { timeoutMs?: number } = {}) {
       record('getTicketComments', ticketId, o)
-      return comments
+      return opts.attachments ? [{ ...comments[0], attachments: opts.attachments }] : comments
+    },
+    async fetchAttachments(
+      cs: ZendeskComment[],
+      o: { maxFiles?: number; maxTotalBytes?: number } = {}
+    ): Promise<AttachmentsResult> {
+      record('fetchAttachments', cs, o)
+      const downloaded = cs
+        .flatMap(c => c.attachments ?? [])
+        .map(a => ({
+          filename: a.file_name,
+          contentType: a.content_type,
+          size: a.size,
+          data: Buffer.from(`bytes:${a.file_name}`),
+        }))
+      Object.defineProperty(downloaded, 'failed', {
+        value: [], enumerable: false, configurable: true, writable: true,
+      })
+      return downloaded as AttachmentsResult
+    },
+    async uploadAttachment(
+      data: Buffer,
+      filename: string,
+      contentType: string,
+      o: { token?: string; timeoutMs?: number } = {}
+    ): Promise<string> {
+      record('uploadAttachment', data, filename, contentType, o)
+      const failure = opts.onUpload?.(++uploads)
+      if (failure) throw failure
+      return o.token ?? `tok-${++tokenSeq}`
     },
     async getTicketByExternalId(externalId: string, o: { timeoutMs?: number } = {}) {
       record('getTicketByExternalId', externalId, o)
@@ -432,5 +471,91 @@ describe('a full request over the split path leaks nothing to the logs', () => {
       expect(serialisedBody).not.toContain(secret)
     }
     expect(serialisedLogs).not.toContain('@')
+  })
+})
+
+// ─── Phase 11: the attachment-carrying log surface (T-11-10) ────────────────
+
+describe('an attachment-carrying request leaks no filename, token or URL', () => {
+  const TICKET = auditTwoSplitRecipients.ticket_id!
+  /** Filenames routinely carry a kennitala — that is why they never reach a log. */
+  const KENNITALA_FILE = 'umsokn-0101801234.pdf'
+  const FILES: ZendeskAttachment[] = [
+    {
+      id: 601,
+      file_name: KENNITALA_FILE,
+      content_url: 'https://sub-a.zendesk.com/attachments/token/abc123/?name=umsokn.pdf',
+      content_type: 'application/pdf',
+      size: 2048,
+    },
+    {
+      id: 602,
+      file_name: 'fylgiskjal.pdf',
+      content_url: 'https://sub-a.zendesk.com/attachments/token/def456/?name=fylgiskjal.pdf',
+      content_type: 'application/pdf',
+      size: 1024,
+    },
+  ]
+
+  it('creates two splits WITH attachments and logs no @, no filename, no token, no content_url', async () => {
+    const logger = collectingLogger()
+    const { zendesk, calls } = stubZendesk({
+      audit: auditTwoSplitRecipients,
+      recipient: lower(SUPPORT_A),
+      attachments: FILES,
+    })
+
+    const res = await deliver(zendesk, auditTwoSplitRecipients, supportAddressesA, logger)
+
+    expect(res.status).toBe(200)
+    expect(countOf(calls, 'fetchAttachments')).toBe(1)
+    expect(countOf(calls, 'uploadAttachment')).toBe(4)
+    for (const body of creates(calls)) {
+      expect((body.comment as { uploads?: string[] }).uploads).toHaveLength(1)
+    }
+
+    const serialised = JSON.stringify(logger.calls)
+    expect(serialised).not.toContain('@')
+    expect(serialised).not.toContain('0101801234')
+    for (const file of FILES) {
+      expect(serialised).not.toContain(file.file_name)
+      expect(serialised).not.toContain(file.content_url)
+    }
+    expect(serialised).not.toContain('tok-')
+    expect(serialised).not.toContain('content_url')
+    expect(serialised).not.toContain('attachments/token')
+    // What IS logged stays diagnosable.
+    expect(serialised).toContain(String(TICKET))
+  })
+
+  it('an upload error body echoing a kennitala filename reaches neither a log nor the response', async () => {
+    const leaky = `Zendesk API error: 500 - {"description":"could not store ${KENNITALA_FILE} for 0101801234"}`
+    const logger = collectingLogger()
+    const { zendesk, calls } = stubZendesk({
+      audit: auditTwoSplitRecipients,
+      recipient: lower(SUPPORT_A),
+      attachments: FILES,
+      onUpload: () => new Error(leaky),
+    })
+
+    const res = await deliver(zendesk, auditTwoSplitRecipients, supportAddressesA, logger)
+
+    // ATT-03: the splits are still created, attachment-free.
+    expect(res.status).toBe(200)
+    expect(resultOf(res)).toMatchObject({ outcome: 'completed', detail: { created: 2 } })
+    for (const body of creates(calls)) {
+      expect('uploads' in (body.comment as Record<string, unknown>)).toBe(false)
+    }
+
+    const serialisedLogs = JSON.stringify(logger.calls)
+    const serialisedBody = JSON.stringify(res.body)
+    for (const secret of [KENNITALA_FILE, '0101801234', 'could not store']) {
+      expect(serialisedLogs).not.toContain(secret)
+      expect(serialisedBody).not.toContain(secret)
+    }
+    // The status survives so the failure is still diagnosable.
+    expect(serialisedLogs).toContain('500')
+    // The NOTE, which is not a log, names the files — that is the point of ATT-03.
+    expect(originNote(calls, TICKET)).toContain(`${KENNITALA_FILE} (viðhengi tókst ekki að afrita`)
   })
 })
