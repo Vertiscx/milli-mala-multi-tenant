@@ -41,6 +41,29 @@ export interface SplitFailure {
   detail?: string
 }
 
+/**
+ * Why a file did not travel with the split (Phase 11).
+ *
+ * Exactly two, and the distinction matters to the agent reading the note:
+ * `attachment_capped` means the operator's limits stopped it, so the file IS
+ * on the original erindi and can be forwarded by hand. `attachment_failed`
+ * means we could not copy it — a different, and more alarming, thing.
+ */
+export type AttachmentFailureReason = 'attachment_capped' | 'attachment_failed'
+
+/** The agent-facing Icelandic wording for each attachment failure. */
+export const ATTACHMENT_FAILURE_LABELS: Record<AttachmentFailureReason, string> = {
+  attachment_capped: 'viðhengi yfir mörkum',
+  attachment_failed: 'viðhengi tókst ekki að afrita',
+}
+
+export interface AttachmentFailure {
+  filename: string
+  reason: AttachmentFailureReason
+  /** Optional extra context appended after the label, e.g. an HTTP status. */
+  detail?: string
+}
+
 export interface NoteRecipients {
   /** Every support address of THIS account that appeared on the erindi, including the receiving one. */
   serviceAddresses: string[]
@@ -57,6 +80,7 @@ const HEADING_RECIPIENTS = 'Móttakendur þessa erindis:'
 const HEADING_CCS = 'Afrit (almennir viðtakendur):'
 const HEADING_CREATED = 'Afrit erindis stofnuð:'
 const HEADING_FAILED = 'Ekki tókst að stofna erindi fyrir:'
+const HEADING_ATTACHMENTS = 'Viðhengi sem fylgdu ekki með:'
 
 /**
  * Render one heading plus its items as a single block — or nothing at all when
@@ -79,10 +103,28 @@ function failureLine(failure: SplitFailure): string {
   return `${failure.address} (${failure.detail ? `${label}: ${failure.detail}` : label})`
 }
 
-/** The note posted on each newly created split ticket. */
-export function composeSplitNote(recipients: NoteRecipients, originTicketId: number): string {
+function attachmentFailureLine(failure: AttachmentFailure): string {
+  const label = ATTACHMENT_FAILURE_LABELS[failure.reason]
+  return `${failure.filename} (${failure.detail ? `${label}: ${failure.detail}` : label})`
+}
+
+/**
+ * The note posted on each newly created split ticket.
+ *
+ * `attachmentFailures` is LAST and OPTIONAL, defaulting to `[]`, so every
+ * Phase 10 byte-pinned expectation keeps passing unmodified: with nothing to
+ * report, `block()` contributes nothing and the output is byte-identical.
+ * The viðhengi block sits BEFORE the origin reference so that reference stays
+ * the last line an agent reads.
+ */
+export function composeSplitNote(
+  recipients: NoteRecipients,
+  originTicketId: number,
+  attachmentFailures: AttachmentFailure[] = []
+): string {
   return [
     ...recipientBlocks(recipients),
+    ...block(HEADING_ATTACHMENTS, attachmentFailures.map(attachmentFailureLine)),
     `Upprunalegt erindi: #${originTicketId}`,
   ].join('\n\n')
 }
@@ -91,11 +133,13 @@ export function composeSplitNote(recipients: NoteRecipients, originTicketId: num
 export function composeOriginNote(
   recipients: NoteRecipients,
   created: CreatedSplit[],
-  failures: SplitFailure[]
+  failures: SplitFailure[],
+  attachmentFailures: AttachmentFailure[] = []
 ): string {
   return [
     ...recipientBlocks(recipients),
     ...block(HEADING_CREATED, created.map(c => `#${c.ticketId} (${c.address})`)),
     ...block(HEADING_FAILED, failures.map(failureLine)),
+    ...block(HEADING_ATTACHMENTS, attachmentFailures.map(attachmentFailureLine)),
   ].join('\n\n')
 }
