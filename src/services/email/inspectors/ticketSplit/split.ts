@@ -64,27 +64,54 @@ export async function createSplitTicket(args: {
   recipient: string
   brandId: number
   timeoutMs?: number
+  /**
+   * The upload token this recipient's files were bundled under (Phase 11,
+   * LD-01). Set ⇒ the files ride IN this create and the `Idempotency-Key`
+   * header is dropped; absent ⇒ the body and the header are exactly Phase 10's.
+   */
+  uploadToken?: string
 }): Promise<number> {
   const key = splitIdempotencyKey(args.accountKey, args.originTicketId, args.recipient)
 
-  // NOTHING in this object may vary between runs — no `Date.now()`, no array
-  // built by iterating a Set, no interpolated duration, no counter. Zendesk
-  // hard-fails an idempotent replay whose body differs from the original
-  // (`IdempotentRequestError`), so an unstable body converts a harmless
-  // redelivery into a permanent failure. The key order is a fixed literal for
-  // the same reason: it is what makes the serialised bytes reproducible.
+  // For an ATTACHMENT-FREE create nothing in this object may vary between runs
+  // — no `Date.now()`, no array built by iterating a Set, no interpolated
+  // duration, no counter. Zendesk hard-fails an idempotent replay whose body
+  // differs from the original (`IdempotentRequestError`), so an unstable body
+  // converts a harmless redelivery into a permanent failure. The key order is a
+  // fixed literal for the same reason: it is what makes the serialised bytes
+  // reproducible.
   //
-  // `external_id` is the PRIMARY idempotency mechanism, not a Phase 11
-  // convenience. The `Idempotency-Key` header only protects a 2 h window; a
-  // redelivery after that window would create a genuine duplicate with no
-  // protection at all. `external_id` is durable, so the resume pre-flight in
-  // `index.ts` reads it back and skips already-created targets outright. Phase
-  // 11 depends on the same field for a second reason: re-uploaded attachment
-  // tokens regenerate per attempt, which breaks the byte-stable body the header
-  // requires — leaving the durable field as the only thing that still holds.
+  // An ATTACHMENT-BEARING create cannot meet that bar, and this is the whole of
+  // LD-02 — written out here because the missing header otherwise reads as an
+  // obvious omission a future reader would "restore":
+  //
+  //   - Upload tokens are minted per ATTEMPT. A redelivery re-uploads and gets
+  //     different tokens, so the body is NOT byte-stable by construction. No
+  //     amount of care with key ordering changes that.
+  //   - Zendesk answers a replayed `Idempotency-Key` whose body differs with
+  //     `400 IdempotentRequestError`, and `classifySplitError` maps 400 to
+  //     `permanent`. The recipient would then be NAMED in the origin note as a
+  //     permanent failure and never created. That is a correctness regression,
+  //     not a slowdown — which is why the header is dropped rather than the
+  //     design.
+  //   - `external_id` is unchanged, durable, and immediately consistent
+  //     (probe-verified 2026-07-28, ticket 176). It is the PRIMARY defence: the
+  //     step-7b pre-flight in `index.ts` reads it back and skips already-created
+  //     targets, so redelivery protection does not depend on the header at all.
+  //     The header only ever covered a 2 h window; `external_id` has no expiry.
+  //   - What is GENUINELY lost, named so it is not rediscovered as a surprise:
+  //     two simultaneous in-flight deliveries where neither has yet written an
+  //     `external_id` the other can see. With the header the loser got a 409 and
+  //     was named in the note; without it the loser creates a DUPLICATE. Narrow,
+  //     accepted, and carried on the Phase 12 watch list (T-11-12).
   const body = {
     subject: args.source.subject,
-    comment: { html_body: args.source.bodyHtml, public: true, author_id: args.source.authorId },
+    comment: {
+      html_body: args.source.bodyHtml,
+      public: true,
+      author_id: args.source.authorId,
+      ...(args.uploadToken ? { uploads: [args.uploadToken] } : {}),
+    },
     requester_id: args.source.requesterId,
     recipient: args.recipient,
     brand_id: args.brandId,
@@ -94,7 +121,7 @@ export async function createSplitTicket(args: {
   }
 
   const created = await args.zendesk.createTicket(body, {
-    idempotencyKey: key,
+    ...(args.uploadToken ? {} : { idempotencyKey: key }),
     timeoutMs: args.timeoutMs,
   })
   return created.id
