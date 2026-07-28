@@ -200,3 +200,48 @@ export const supportAddressesMany: ZendeskRecipientAddress[] = MANY_SUPPORT.map(
   email,
   brand_id: BRAND_A,
 }))
+
+/**
+ * THIRTEEN support addresses. One is the receiving address, so a run built on
+ * this list has TWELVE extra targets — the cap is 10, which leaves exactly two
+ * to be named `fjöldatakmörkum náð` in the origin note. `MANY_SUPPORT` is
+ * deliberately left at twelve: the wave-2 orchestration tests are written
+ * against that length.
+ */
+export const MANY_SUPPORT_13: string[] = [...MANY_SUPPORT, 'deild13@stofnun.test']
+
+export const supportAddressesMany13: ZendeskRecipientAddress[] = MANY_SUPPORT_13.map((email, i) => ({
+  id: 820 + i,
+  email,
+  brand_id: BRAND_A,
+}))
+
+/**
+ * Build a Create audit whose envelope carries the sender plus `addresses`, in
+ * that order. Same shape as `auditMultiRecipient` — the resume and fan-out
+ * tests need several recipient counts, and an inlined envelope per case would
+ * put the probe-observed shape in a place no one maintains.
+ */
+export function supportAudit(ticketId: number, addresses: readonly string[]): ZendeskAudit {
+  return {
+    id: 5900 + ticketId,
+    ticket_id: ticketId,
+    created_at: '2026-07-28T09:00:00Z',
+    via: {
+      channel: 'mail',
+      source: {
+        from: { address: SENDER, original_recipients: [SENDER, ...addresses] },
+        to: { address: addresses[1] ?? addresses[0], email_ccs: [] },
+      },
+    },
+  }
+}
+
+/** Receiving address plus THREE extra support targets — the crash-resume shape. */
+export const auditThreeSupportRecipients: ZendeskAudit = supportAudit(177, MANY_SUPPORT.slice(0, 4))
+
+/** Receiving address plus TEN extra targets — exactly the fan-out cap. */
+export const auditTenSupportTargets: ZendeskAudit = supportAudit(178, MANY_SUPPORT.slice(0, 11))
+
+/** Receiving address plus TWELVE extra targets — two beyond the cap. */
+export const auditTwelveSupportRecipients: ZendeskAudit = supportAudit(179, MANY_SUPPORT_13)
