@@ -15,14 +15,17 @@
 
 import { classifyError } from '../../outcomes.js'
 import { resolveCcUserAddresses } from '../../context.js'
+import type { DownloadedAttachment } from '../../../../platform/types.js'
 import type { EmailContext, InspectorResult } from '../../types.js'
 // Type-only, so no runtime import cycle exists — the same pattern
 // `services/email/types.ts` already uses for it.
 import type { Inspector } from '../index.js'
 import type { SupportAddressCache } from '../../addressCache.js'
 import { indexSupportAddresses, matchSupportRecipients } from './addresses.js'
+import { classifyDownloadFailure, loadAttachmentCaps } from './attachments.js'
+import type { AttachmentCaps } from './attachments.js'
 import { composeOriginNote, composeSplitNote } from './notes.js'
-import type { CreatedSplit, NoteRecipients, SplitFailure } from './notes.js'
+import type { AttachmentFailure, CreatedSplit, NoteRecipients, SplitFailure } from './notes.js'
 import { SPLIT_ORIGIN_TAG, classifySplitError, createSplitTicket, splitIdempotencyKey } from './split.js'
 import type { SplitSource } from './split.js'
 
@@ -51,6 +54,11 @@ const NAME = 'ticket-split'
 export interface TicketSplitDeps {
   addressCache: SupportAddressCache
   now?: () => number
+  /**
+   * The attachment caps (Phase 11). Optional, and resolved from the environment
+   * ONCE at factory time when omitted — see `createTicketSplitInspector`.
+   */
+  attachmentCaps?: AttachmentCaps
 }
 
 /** The HTTP status out of a Zendesk client error, or null for anything else. */
@@ -88,6 +96,12 @@ interface SplitTarget {
 export function createTicketSplitInspector(deps: TicketSplitDeps): Inspector {
   const now = deps.now ?? ((): number => Date.now())
 
+  // Resolved HERE, at factory time, and never per run. `loadAttachmentCaps`
+  // throws on a malformed value, so a typo in `EMAIL_SPLIT_MAX_ATTACHMENT_FILES`
+  // must be a startup failure the operator sees immediately — reading it per
+  // event would turn the same typo into a surprise on a citizen's erindi.
+  const attachmentCaps = deps.attachmentCaps ?? loadAttachmentCaps()
+
   return {
     name: NAME,
 
@@ -111,7 +125,7 @@ export function createTicketSplitInspector(deps: TicketSplitDeps): Inspector {
       // Catching here reduces the throw to a status kind before anything is
       // logged or returned.
       try {
-        return await runSplit(ctx, deps, now)
+        return await runSplit(ctx, deps, now, attachmentCaps)
       } catch (err) {
         const status = statusOf(err)
         ctx.logger.warn('ticket-split failed', {
@@ -131,10 +145,20 @@ export function createTicketSplitInspector(deps: TicketSplitDeps): Inspector {
   }
 }
 
+/** How one target's bundling sequence ended. The three outcomes are NOT alike. */
+type UploadOutcome =
+  /** Every file is under this one token; it rides in the create. */
+  | { kind: 'uploaded'; token: string }
+  /** A call THREW. This target goes out attachment-free, its files named. */
+  | { kind: 'degraded' }
+  /** The budget ran out. NOTHING may be created for this target. */
+  | { kind: 'exhausted' }
+
 async function runSplit(
   ctx: EmailContext,
   deps: TicketSplitDeps,
-  now: () => number
+  now: () => number,
+  caps: AttachmentCaps
 ): Promise<InspectorResult> {
   const remaining = (): number => SPLIT_DEADLINE_MS - (now() - ctx.startedAt)
 
@@ -270,6 +294,114 @@ async function runSplit(
     authorId: comments[0]?.author_id ?? ticket.requester_id,
   }
 
+  // 8b. THE SINGLE DOWNLOAD (ATT-01, LD-04, LD-05).
+  //
+  //     Two guards, and BOTH are load-bearing:
+  //
+  //     - `comments[0]` having attachments keeps the 99% attachment-free path at
+  //       exactly its Phase 10 call count, so every Phase 10 test double and
+  //       every operator's call-volume expectation is untouched.
+  //     - `accepted.some(t => t.existingId === null)` is the resume saving: a
+  //       redelivery on which the pre-flight already matched every target must
+  //       not spend a download on bytes it will never upload (T-11-14). This is
+  //       why the download sits AFTER step 7b — the ordering is the mechanism,
+  //       not an accident of layout.
+  //
+  //     `[comments[0]]`, never `comments`: `fetchAttachments` FLATTENS every
+  //     comment's attachments, so passing the whole list would copy an agent's
+  //     later reply — potentially addressed to a different institution — onto
+  //     every split. That is a disclosure, not noise (T-11-06).
+  //
+  //     `remaining` is passed as the CLOSURE. Snapshotting it into a number
+  //     would make the aggregate seam inert and let eight files each claim
+  //     `timeoutMs()` inside a 9 s run.
+  const firstComment = comments[0]
+  const firstAttachments = firstComment?.attachments ?? []
+  const attachmentFailures: AttachmentFailure[] = []
+  let downloaded: DownloadedAttachment[] = []
+
+  if (firstAttachments.length > 0 && accepted.some(t => t.existingId === null)) {
+    if (exhausted()) return stop('fetch_attachments')
+    const download = (): Promise<DownloadedAttachment[] & { failed: { filename: string; reason: string }[] }> =>
+      ctx.zendesk.fetchAttachments([firstComment!], {
+        maxFiles: caps.maxFiles,
+        maxTotalBytes: caps.maxTotalBytes,
+        timeoutMs: timeoutMs(),
+        remainingMs: remaining,
+      })
+    try {
+      let result
+      try {
+        result = await download()
+      } catch (err) {
+        // ONE in-run retry, and only while there is budget for it. Skipping it
+        // on a spent budget is what stops the retry from ever converting a slow
+        // run into a ticketless one.
+        if (exhausted()) throw err
+        ctx.logger.info('ticket-split: attachment download failed, retrying once', {
+          ticket_id: ctx.ticketId,
+          files: firstAttachments.length,
+          status: statusOf(err),
+        })
+        result = await download()
+      }
+      downloaded = [...result]
+      for (const failure of result.failed) {
+        attachmentFailures.push({
+          filename: failure.filename,
+          reason: classifyDownloadFailure(failure.reason),
+        })
+      }
+    } catch (err) {
+      // DEGRADE, never propagate — and the asymmetry with the upload rule below
+      // is deliberate. A failed DOWNLOAD costs every target its files however
+      // often the event is redelivered, so shipping the tickets and NAMING the
+      // files is strictly better than a broken attachment service livelocking
+      // the event: on a first delivery, propagating means the citizen's inquiry
+      // reaches no institution at all (ATT-03). A budget-exhausted UPLOAD costs
+      // only THIS delivery, and the next one can do it properly — which is why
+      // that case creates nothing instead.
+      ctx.logger.warn('ticket-split: attachment download failed, splits go out without files', {
+        ticket_id: ctx.ticketId,
+        files: firstAttachments.length,
+        status: statusOf(err),
+      })
+      downloaded = []
+      attachmentFailures.length = 0
+      for (const att of firstAttachments) {
+        attachmentFailures.push({ filename: att.file_name, reason: 'attachment_failed' })
+      }
+    }
+  }
+
+  /**
+   * Bundle one target's copy of the files under ONE upload token. A token is
+   * single-use across tickets, so every target pays the bytes again (LD-04).
+   */
+  const bundleUploads = async (files: DownloadedAttachment[]): Promise<UploadOutcome> => {
+    let token: string | undefined
+    for (const file of files) {
+      // Before the FIRST upload as well as between any two of them.
+      if (exhausted()) return { kind: 'exhausted' }
+      try {
+        token = await ctx.zendesk.uploadAttachment(file.data, file.filename, file.contentType, {
+          ...(token ? { token } : {}),
+          timeoutMs: timeoutMs(),
+        })
+      } catch (err) {
+        // Counts and a status only — never the filename, never the token, never
+        // the content_url (T-11-10; filenames routinely carry a kennitala).
+        ctx.logger.warn('ticket-split: attachment upload failed, split goes out without files', {
+          ticket_id: ctx.ticketId,
+          files: files.length,
+          status: statusOf(err),
+        })
+        return { kind: 'degraded' }
+      }
+    }
+    return token === undefined ? { kind: 'degraded' } : { kind: 'uploaded', token }
+  }
+
   // 9. End-user CCs, BEST-EFFORT. The CC line is a courtesy in the note;
   //    failing a citizen's split because a user lookup 404'd would be the wrong
   //    trade, so a throw here degrades the note instead of the run.
@@ -298,6 +430,8 @@ async function runSplit(
   //     ordering is observable to the agent reading the ticket, and a parallel
   //     rejection cannot be attributed back to the recipient that caused it.
   const created: CreatedSplit[] = []
+  /** Degraded targets' files, address-tagged, for the ORIGIN note only. */
+  const degradedAttachments: AttachmentFailure[] = []
   let abort: InspectorResult | null = null
 
   for (const target of accepted) {
@@ -324,6 +458,51 @@ async function runSplit(
       continue
     }
 
+    // d. This target's copy of the citizen's files, bundled under one token.
+    //    The two ways this can fail are NOT the same failure and deliberately
+    //    do not share a branch:
+    //
+    //    - A THROW degrades this target to attachment-free, all-or-nothing
+    //      (LD-07): the token is discarded entirely and every one of its files
+    //      is named. A comment silently holding three of five documents is
+    //      worse than one holding none and saying so, because an agent would
+    //      process an incomplete application (T-11-09). The split is still
+    //      created — that is ATT-03.
+    //
+    //    - EXHAUSTION creates NOTHING for this target. Degrading here instead
+    //      would write an attachment-free split carrying `external_id`, which
+    //      the step-7b pre-flight then SKIPS on every redelivery — that
+    //      institution would lose the citizen's documents PERMANENTLY while the
+    //      run reported `completed` (T-11-13). At the fan-out cap that is
+    //      roughly one in three institutions silently attachment-less.
+    //      Returning `resumable` costs one redelivery and loses nothing: the
+    //      pre-flight guarantees strict progress, so a ten-target fan-out
+    //      finishes across a handful of deliveries WITH files. Note also the
+    //      foot-gun this replaces — falling through after exhaustion hands
+    //      `createSplitTicket` a `timeoutMs()` of 1 ms, which fails transiently
+    //      and aborts the run anyway: the worst of both.
+    let uploadToken: string | undefined
+    const targetAttachments: AttachmentFailure[] = []
+    if (downloaded.length > 0) {
+      const outcome = await bundleUploads(downloaded)
+      if (outcome.kind === 'exhausted') {
+        abort = stop('split_uploads', { created: created.length, failed: failures.length })
+        break
+      }
+      if (outcome.kind === 'degraded') {
+        for (const file of downloaded) {
+          targetAttachments.push({ filename: file.filename, reason: 'attachment_failed' })
+          degradedAttachments.push({
+            filename: file.filename,
+            reason: 'attachment_failed',
+            detail: target.address,
+          })
+        }
+      } else {
+        uploadToken = outcome.token
+      }
+    }
+
     let newId: number
     try {
       newId = await createSplitTicket({
@@ -334,6 +513,7 @@ async function runSplit(
         recipient: target.address,
         brandId: target.brandId,
         timeoutMs: timeoutMs(),
+        ...(uploadToken ? { uploadToken } : {}),
       })
     } catch (err) {
       const kind = classifySplitError(err)
@@ -389,9 +569,14 @@ async function runSplit(
       abort = stop('split_note', { created: created.length, failed: failures.length })
       break
     }
-    await ctx.zendesk.addTicketComment(newId, composeSplitNote(noteRecipients, ctx.ticketId), {
-      timeoutMs: timeoutMs(),
-    })
+    // The GLOBAL failures (capped or undownloadable — identical for every
+    // target) plus this target's own. Filenames DO belong here: a note is read
+    // by an agent, and it is not a log.
+    await ctx.zendesk.addTicketComment(
+      newId,
+      composeSplitNote(noteRecipients, ctx.ticketId, [...attachmentFailures, ...targetAttachments]),
+      { timeoutMs: timeoutMs() }
+    )
   }
 
   // 12. An abort returns BEFORE the completion markers. No origin note, no tag.
@@ -406,9 +591,17 @@ async function runSplit(
   //     note's PUT: the tags endpoint is additive, while a read-modify-write on
   //     `ticket.tags` would drop tags an agent or trigger added concurrently.
   if (exhausted()) return stop('origin_note', { created: created.length, failed: failures.length })
+  //     The origin note names the global failures ONCE and then each degraded
+  //     target's files with that target's address as the detail, in
+  //     accepted-target order — deterministic ordering is what makes the note
+  //     byte-testable. A target the pre-flight skipped contributes to neither
+  //     list: it already has its own note from the run that created it.
   await ctx.zendesk.addTicketComment(
     ctx.ticketId,
-    composeOriginNote(noteRecipients, created, failures),
+    composeOriginNote(noteRecipients, created, failures, [
+      ...attachmentFailures,
+      ...degradedAttachments,
+    ]),
     { timeoutMs: timeoutMs() }
   )
 
