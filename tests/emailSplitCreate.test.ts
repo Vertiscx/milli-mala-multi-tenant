@@ -186,6 +186,98 @@ describe('createSplitTicket', () => {
   })
 })
 
+/**
+ * Phase 11 (LD-01/LD-02). Attachments ride IN the create, which makes the body
+ * non-byte-stable across attempts — so the `Idempotency-Key` header is dropped
+ * on exactly those creates and `external_id` carries the whole idempotency
+ * contract. Every attachment-free case above still pins the Phase 10 shape.
+ */
+describe('createSplitTicket with uploads', () => {
+  it('puts the token in comment.uploads alongside the existing three comment keys', async () => {
+    const { args: a, calls } = args({ uploadToken: 'tok1' })
+    await createSplitTicket(a)
+    expect(calls[0].body.comment).toEqual({
+      html_body: SOURCE.bodyHtml,
+      public: true,
+      author_id: SOURCE.authorId,
+      uploads: ['tok1'],
+    })
+  })
+
+  it('still posts exactly the eight top-level keys — uploads lives inside comment', async () => {
+    const { args: a, calls } = args({ uploadToken: 'tok1' })
+    await createSplitTicket(a)
+    expect(Object.keys(calls[0].body)).toEqual([
+      'subject',
+      'comment',
+      'requester_id',
+      'recipient',
+      'brand_id',
+      'via',
+      'tags',
+      'external_id',
+    ])
+  })
+
+  it('sends NO Idempotency-Key when the create carries uploads', async () => {
+    const { args: a, calls } = args({ uploadToken: 'tok1' })
+    await createSplitTicket(a)
+    expect(calls[0].opts.idempotencyKey).toBeUndefined()
+    expect('idempotencyKey' in calls[0].opts).toBe(false)
+  })
+
+  it('omits the uploads key entirely on an attachment-free create — not [] and not undefined', async () => {
+    const { args: a, calls } = args()
+    await createSplitTicket(a)
+    const comment = calls[0].body.comment as Record<string, unknown>
+    expect('uploads' in comment).toBe(false)
+    expect(JSON.stringify(comment)).not.toContain('uploads')
+  })
+
+  it('keeps the Idempotency-Key on an attachment-free create', async () => {
+    const { args: a, calls } = args()
+    await createSplitTicket(a)
+    expect(calls[0].opts.idempotencyKey).toBe(
+      splitIdempotencyKey('acct-a', 171, 'annad@stofnun.test')
+    )
+  })
+
+  it('sets external_id in BOTH cases — it is the primary defence, header or not', async () => {
+    const key = splitIdempotencyKey('acct-a', 171, 'annad@stofnun.test')
+    const { args: withToken, calls: withCalls } = args({ uploadToken: 'tok1' })
+    await createSplitTicket(withToken)
+    const { args: without, calls: withoutCalls } = args()
+    await createSplitTicket(without)
+    expect(withCalls[0].body.external_id).toBe(key)
+    expect(withoutCalls[0].body.external_id).toBe(key)
+  })
+
+  it('serialises two identical token-carrying calls byte-identically', async () => {
+    const { args: a, calls } = args({ uploadToken: 'tok1' })
+    await createSplitTicket(a)
+    await createSplitTicket(a)
+    expect(JSON.stringify(calls[0].body)).toBe(JSON.stringify(calls[1].body))
+  })
+
+  it('two calls differing only in the token differ only in that one value', async () => {
+    const { args: first, calls: firstCalls } = args({ uploadToken: 'tok1' })
+    await createSplitTicket(first)
+    const { args: second, calls: secondCalls } = args({ uploadToken: 'tok2' })
+    await createSplitTicket(second)
+    expect(JSON.stringify(firstCalls[0].body)).toContain('tok1')
+    expect(JSON.stringify(secondCalls[0].body)).toContain('tok2')
+    expect(JSON.stringify(firstCalls[0].body).replace('tok1', 'TOK')).toBe(
+      JSON.stringify(secondCalls[0].body).replace('tok2', 'TOK')
+    )
+  })
+
+  it('forwards timeoutMs on the token-carrying path too', async () => {
+    const { args: a, calls } = args({ uploadToken: 'tok1', timeoutMs: 3500 })
+    await createSplitTicket(a)
+    expect(calls[0].opts.timeoutMs).toBe(3500)
+  })
+})
+
 describe('classifySplitError', () => {
   const zendeskError = (status: number): Error =>
     new Error(`Zendesk API error: ${status} - {"error":"detail"}`)
