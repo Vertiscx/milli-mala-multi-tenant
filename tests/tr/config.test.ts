@@ -1,0 +1,63 @@
+import { describe, it, expect } from 'vitest'
+import { validateTrConfig, validateTenantConfig, FileTenantStore } from '../../src/platform/tenant.js'
+import type { TenantConfig } from '../../src/platform/types.js'
+import { makeTenant, makeTrConfig } from './helpers.js'
+
+describe('validateTrConfig', () => {
+  it('accepts a complete section and strips a trailing slash from the Huld URL', () => {
+    const tr = makeTrConfig({ huld: { baseUrl: 'https://huldtest.tr.is/api/v1/' } })
+    expect(() => validateTrConfig(tr, 'TR')).not.toThrow()
+    expect(tr.huld.baseUrl).toBe('https://huldtest.tr.is/api/v1')
+  })
+
+  it('names every missing field', () => {
+    const tr = makeTrConfig({ apiKey: '', agentAuth: { domain: '', audience: 'a', emailClaim: '' } })
+    expect(() => validateTrConfig(tr, 'TR')).toThrow('missing tr apiKey, agentAuth.domain, agentAuth.emailClaim')
+  })
+
+  it('requires at least one sub-service', () => {
+    expect(() => validateTrConfig(makeTrConfig({ smari: undefined, eauth: undefined }), 'TR')).toThrow('neither smari nor eauth')
+  })
+
+  it('rejects a weak API key and one reused from Málaskrá', () => {
+    expect(() => validateTrConfig(makeTrConfig({ apiKey: 'short' }), 'TR')).toThrow('tr.apiKey must be at least 32')
+    const tr = makeTrConfig()
+    expect(() => validateTrConfig(tr, 'TR', tr.apiKey)).toThrow('must differ from malaskra.apiKey')
+  })
+
+  it('rejects a non-HTTPS or private Huld URL', () => {
+    expect(() => validateTrConfig(makeTrConfig({ huld: { baseUrl: 'http://huld.tr.is' } }), 'TR')).toThrow('must use HTTPS')
+    expect(() => validateTrConfig(makeTrConfig({ huld: { baseUrl: 'https://10.0.0.5/api' } }), 'TR')).toThrow('private/reserved')
+  })
+
+  it('rejects an Auth0 domain given as a URL', () => {
+    const tr = makeTrConfig({ agentAuth: { domain: 'https://tr.eu.auth0.com/', audience: 'a', emailClaim: 'e' } })
+    expect(() => validateTrConfig(tr, 'TR')).toThrow('tr.agentAuth.domain must be a bare hostname')
+  })
+
+  it('checks e-auth numbers and requires the attempt to outlive the TR timeout', () => {
+    const base = makeTrConfig().eauth!
+    expect(() => validateTrConfig(makeTrConfig({ eauth: { ...base, timeoutSeconds: 0 } }), 'TR')).toThrow('timeoutSeconds must be a positive integer')
+    expect(() => validateTrConfig(makeTrConfig({ eauth: { ...base, attemptTtlSeconds: 120 } }), 'TR')).toThrow('attemptTtlSeconds must be greater than timeoutSeconds')
+    expect(() => validateTrConfig(makeTrConfig({ eauth: { ...base, hashValueMode: 'md5' as 'code' } }), 'TR')).toThrow('hashValueMode')
+  })
+
+  it('requires the e-auth Zendesk OAuth client only when e-auth is on', () => {
+    const base = makeTrConfig().eauth!
+    expect(() => validateTrConfig(makeTrConfig({ eauth: { ...base, zendeskOAuth: { clientId: '', clientSecret: '' } } }), 'TR'))
+      .toThrow('eauth.zendeskOAuth.clientId, eauth.zendeskOAuth.clientSecret')
+    expect(() => validateTrConfig(makeTrConfig({ eauth: undefined }), 'TR')).not.toThrow()
+  })
+
+  it('is run by validateTenantConfig when the section is present', () => {
+    expect(() => validateTenantConfig(makeTenant(makeTrConfig({ apiKey: '' })))).toThrow('missing tr apiKey')
+  })
+})
+
+describe('FileTenantStore.fromJson — TR key uniqueness', () => {
+  it('rejects two tenants sharing a TR API key', () => {
+    const a: TenantConfig = { ...makeTenant(), brand_id: '1', name: 'A' }
+    const b: TenantConfig = { ...makeTenant(), brand_id: '2', name: 'B' }
+    expect(() => FileTenantStore.fromJson(JSON.stringify({ tenants: [a, b] }))).toThrow('Duplicate tr.apiKey')
+  })
+})
