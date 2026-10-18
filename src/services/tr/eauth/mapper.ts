@@ -9,8 +9,8 @@
  * Everything else — declines, errors, timeouts, malformed or ambiguous
  * replies — is failed.
  *
- * TR has not yet sent real samples (design §12 gate for 1b): the accepted
- * key spellings match what the app assumed. Update this file and its
+ * TR has not yet sent real response samples: the accepted key spellings
+ * match what the TR Smári app assumed. Update this file and its
  * tests when TR's samples arrive.
  */
 

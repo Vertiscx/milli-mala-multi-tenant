@@ -1,5 +1,5 @@
 /**
- * Metadata-only audit for TR services (design §10). Targets are masked
+ * Metadata-only audit for TR services. Targets are masked
  * before they get here; tokens, security codes and hash values never do.
  * Same key layout and 90-day TTL as the archive audit, so /v1/audit can
  * list TR entries by brand and by ticket.

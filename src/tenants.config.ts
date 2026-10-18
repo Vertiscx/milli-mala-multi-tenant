@@ -106,7 +106,7 @@ function ticketCreateSection(
   }
 }
 
-// e-auth defaults (design doc §7). Each can be overridden per tenant with
+// e-auth defaults. Each can be overridden per tenant with
 // the matching <PREFIX>_TR_EAUTH_* variable.
 const TR_EAUTH_DEFAULTS = {
   timeoutSeconds: 120,
@@ -313,7 +313,7 @@ export function loadTenants(env: Record<string, string | undefined> = process.en
           },
         },
         ...ticketUpdateSection('TRYGGINGASTOFNUN', env),
-        // TR's Smári lookup and e-auth: main brand only (design D6).
+        // TR's Smári lookup and e-auth: main brand only, not the internal one.
         ...trSection('TRYGGINGASTOFNUN', env),
       },
     },

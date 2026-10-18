@@ -20,11 +20,11 @@
 import { createLogger } from '../../../platform/logger.js'
 import type { GatewayRequest } from '../../../platform/http/routes.js'
 import type { HandlerResult, Logger } from '../../../platform/types.js'
-import { authenticateTrRequest, isTrContext, type TrContext } from '../shared/request.js'
+import { authenticateTrRequest, isTrContext, parseTicketId, type TrContext } from '../shared/request.js'
 import { maskTarget, parseEidTarget } from '../shared/kennitala.js'
 import { postHuld } from '../shared/huldClient.js'
 import { writeTrAudit } from '../shared/audit.js'
-import { AttemptStore, MAX_PENDING_PER_AGENT, type Attempt } from './attempts.js'
+import { AttemptStore, MAX_PENDING_PER_AGENT, type Attempt, type FinishedAttempt } from './attempts.js'
 import { SlidingWindowLimiter } from './rateLimit.js'
 import { deriveHashValue, generateSecurityCode } from './securityCode.js'
 import { mapEidOutcome } from './mapper.js'
@@ -53,10 +53,15 @@ export async function settleEauth(): Promise<void> {
   while (settling.size) await Promise.all([...settling])
 }
 
-function onFinish(attempt: Attempt): void {
-  const work = (async () => {
+function track(work: Promise<void>): void {
+  settling.add(work)
+  void work.finally(() => settling.delete(work))
+}
+
+function onFinish(attempt: FinishedAttempt): void {
+  const { status, endedAt } = attempt
+  track((async () => {
     attempt.note = 'pending'
-    const status = attempt.status as Exclude<Attempt['status'], 'pending'>
     const body = buildNote({
       status,
       reason: attempt.reason,
@@ -64,7 +69,7 @@ function onFinish(attempt: Attempt): void {
       nationalId: attempt.nationalId,
       agentEmail: attempt.agentEmail,
       attemptId: attempt.id,
-      endedAt: new Date(attempt.endedAt ?? Date.now())
+      endedAt: new Date(endedAt)
     })
     const written = await writeInternalNote(attempt.brandId, attempt.subdomain, attempt.zendeskOAuth, attempt.ticketId, body)
     attempt.note = written ? 'written' : 'failed'
@@ -75,15 +80,13 @@ function onFinish(attempt: Attempt): void {
       agent_email: attempt.agentEmail,
       target_masked: attempt.targetMasked,
       outcome: attempt.reason ? `${status}:${attempt.reason}` : status,
-      duration_ms: (attempt.endedAt ?? Date.now()) - attempt.createdAt,
+      duration_ms: endedAt - attempt.createdAt,
       attempt_id: attempt.id,
       note_written: written
     })
   })().catch(err => {
     logger.error('e-auth finish work failed', { brand_id: attempt.brandId, error: (err as Error).message })
-  })
-  settling.add(work)
-  void work.finally(() => settling.delete(work))
+  }))
 }
 
 function view(a: Attempt): Record<string, unknown> {
@@ -94,12 +97,6 @@ function view(a: Attempt): Record<string, unknown> {
     note: a.note,
     expiresAt: new Date(a.expiresAt).toISOString()
   }
-}
-
-function parseTicketId(value: unknown): string | null {
-  if (typeof value === 'number' && Number.isSafeInteger(value) && value > 0) return String(value)
-  if (typeof value === 'string' && /^[1-9]\d{0,19}$/.test(value)) return value
-  return null
 }
 
 /** The caller's own attempt, or undefined (reported as expired). */
@@ -134,11 +131,10 @@ export async function handleStartAttempt(req: GatewayRequest): Promise<HandlerRe
     logger.warn('e-auth rate limited', { brand_id: ctx.brandId, agent: ctx.agent.email, target: maskTarget(target) })
     return { status: 429, body: { outcome: 'rate_limited' } }
   }
-  // Count the attempt now, before the first await. Recording after the
-  // ticket check let parallel requests all pass allows() before any of
-  // them recorded, pushing to one phone many times. A start that later
-  // fails (wrong brand, Zendesk down) still counts, which also caps how
-  // many ticket lookups one agent can trigger.
+  // Counted before the first await, so parallel requests can't all pass
+  // the check before any of them is recorded. A start that later fails
+  // (wrong brand, Zendesk down) still counts, which also caps how many
+  // ticket lookups one agent can trigger.
   limiter.record(agentKey, now)
   limiter.record(targetKey, now)
 
@@ -153,7 +149,6 @@ export async function handleStartAttempt(req: GatewayRequest): Promise<HandlerRe
     ticketId,
     agentEmail: ctx.agent.email,
     targetMasked: maskTarget(target),
-    targetKind: target.kind,
     zendeskOAuth: eauth.zendeskOAuth,
     auditStore: req.auditStore
   }, eauth.attemptTtlSeconds * 1000, now)
@@ -167,7 +162,7 @@ export async function handleStartAttempt(req: GatewayRequest): Promise<HandlerRe
 
   // Background: the response returns now with the code; the outcome lands
   // on the attempt when TR answers (or the attempt is cancelled/expires).
-  const call = postHuld(ctx.brandId, ctx.tr, EID_PATH,
+  track(postHuld(ctx.brandId, ctx.tr, EID_PATH,
     { phoneNumberOrNationalId: target.value, securityCode, hashValue },
     { timeoutMs: eauth.timeoutSeconds * 1000, retryOn401: false, signal: attempt.abort.signal })
     .then(result => {
@@ -177,9 +172,7 @@ export async function handleStartAttempt(req: GatewayRequest): Promise<HandlerRe
     .catch(err => {
       logger.error('e-auth background call failed', { brand_id: ctx.brandId, error: (err as Error).message })
       store.finish(attempt.id, { status: 'failed', reason: 'error' })
-    })
-  settling.add(call)
-  void call.finally(() => settling.delete(call))
+    }))
 
   logger.info('e-auth attempt started', { brand_id: ctx.brandId, ticket_id: ticketId, target: attempt.targetMasked })
   return {

@@ -1,5 +1,5 @@
 /**
- * Text of the internal note written when an attempt ends (design §9).
+ * Text of the internal note written when an attempt ends.
  * Icelandic; masked targets only. Exact wording to be confirmed with TR.
  */
 

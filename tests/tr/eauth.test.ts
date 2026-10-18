@@ -316,7 +316,7 @@ describe('attempt ownership', () => {
 describe('AttemptStore', () => {
   const input = {
     brandId: BRAND, subdomain: 'digitaliceland', ticketId: '1', agentEmail: 'a@tr.is', targetMasked: 'x',
-    targetKind: 'phone' as const, zendeskOAuth: { clientId: 'c', clientSecret: 's' }
+    zendeskOAuth: { clientId: 'c', clientSecret: 's' }
   }
 
   it('lets only the first terminal transition win and fires onFinish once', () => {

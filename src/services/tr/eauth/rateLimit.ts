@@ -1,7 +1,7 @@
 /**
- * In-memory sliding-window rate limit for e-ID pushes (design §7), per
- * agent and per target. Like the attempts themselves, valid while the
- * gateway runs as one task (D2).
+ * In-memory sliding-window rate limit for e-ID pushes, per agent and per
+ * target. Like the attempts themselves, valid while the gateway runs as
+ * one task.
  */
 
 export class SlidingWindowLimiter {

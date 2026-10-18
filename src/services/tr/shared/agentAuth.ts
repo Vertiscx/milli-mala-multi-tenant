@@ -1,5 +1,5 @@
 /**
- * Verifies the agent's own TR Auth0 access token (design D1).
+ * Verifies the agent's own TR Auth0 access token.
  *
  * The TR Smári app signs the agent in through TR's Auth0 and sends the
  * access token as X-Agent-Token. The agent's email is taken from that
@@ -45,12 +45,10 @@ interface JwksEntry {
 
 // Keyed by Auth0 domain.
 const jwksCache = new Map<string, JwksEntry>()
-// Last fetch attempt per domain, successful or not. Throttles refetches
-// even while Auth0 is failing or before the first success.
+// Last download attempt per domain, successful or not, and the download
+// in progress, if any.
 const lastAttemptAt = new Map<string, number>()
-// One shared in-flight fetch per domain, so a burst of requests causes a
-// single download.
-const inFlight = new Map<string, Promise<Map<string, KeyObject> | null>>()
+const inFlight = new Map<string, Promise<void>>()
 
 /** Test seam: forget cached signing keys. */
 export function clearJwksCache(): void {
@@ -76,42 +74,30 @@ async function fetchJwks(domain: string): Promise<Map<string, KeyObject>> {
   return keys
 }
 
-/** Refresh the domain's keys once, sharing the fetch between concurrent callers. */
-function refreshJwks(domain: string, now: number): Promise<Map<string, KeyObject> | null> {
-  const pending = inFlight.get(domain)
-  if (pending) return pending
+function refreshJwks(domain: string, now: number): void {
   lastAttemptAt.set(domain, now)
-  const request = fetchJwks(domain)
-    .then(keys => {
-      jwksCache.set(domain, { keys, fetchedAt: Date.now() })
-      return keys
-    })
-    .catch(err => {
-      logger.warn('Could not fetch TR Auth0 signing keys', { domain, error: (err as Error).message })
-      return null
-    })
+  const download = fetchJwks(domain)
+    .then(keys => { jwksCache.set(domain, { keys, fetchedAt: Date.now() }) })
+    .catch(err => { logger.warn('Could not fetch TR Auth0 signing keys', { domain, error: (err as Error).message }) })
     .finally(() => inFlight.delete(domain))
-  inFlight.set(domain, request)
-  return request
+  inFlight.set(domain, download)
 }
 
 async function getSigningKey(domain: string, kid: string): Promise<KeyObject | null> {
   const now = Date.now()
   const entry = jwksCache.get(domain)
-  const fresh = entry && now - entry.fetchedAt < JWKS_MAX_AGE_MS
-  if (fresh && entry.keys.has(kid)) return entry.keys.get(kid)!
+  if (entry && now - entry.fetchedAt < JWKS_MAX_AGE_MS && entry.keys.has(kid)) return entry.keys.get(kid)!
 
-  // Throttled: at most one download per minute per domain, whatever the outcome.
+  // Unknown kid or an old set: download again, at most once a minute per
+  // domain whatever the outcome, with concurrent callers sharing one
+  // download. A failed download keeps the previous set rather than lock
+  // every agent out.
   const lastAttempt = lastAttemptAt.get(domain)
-  if (lastAttempt !== undefined && now - lastAttempt < JWKS_REFETCH_MIN_INTERVAL_MS) {
-    const pending = inFlight.get(domain)
-    if (pending) return (await pending)?.get(kid) ?? jwksCache.get(domain)?.keys.get(kid) ?? null
-    return entry?.keys.get(kid) ?? null
+  if (!inFlight.has(domain) && (lastAttempt === undefined || now - lastAttempt >= JWKS_REFETCH_MIN_INTERVAL_MS)) {
+    refreshJwks(domain, now)
   }
-
-  const keys = await refreshJwks(domain, now)
-  // On failure, keep serving from a stale set rather than lock every agent out.
-  return keys?.get(kid) ?? (keys ? null : entry?.keys.get(kid) ?? null)
+  await inFlight.get(domain)
+  return jwksCache.get(domain)?.keys.get(kid) ?? null
 }
 
 function decodeSegment(segment: string): Record<string, unknown> | null {

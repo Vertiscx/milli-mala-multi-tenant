@@ -190,14 +190,16 @@ describe('postHuld', () => {
   })
 
   it('reports auth failure when TR Auth0 refuses the token', async () => {
-    const mock = vi_fetchAuthFail()
+    const mock = installFetch(() => json(200, {}))
+    mock.mockImplementation(async (input: string | URL | Request) =>
+      String(input) === `https://${TR_AUTH0_DOMAIN}/oauth/token` ? json(403, {}) : json(200, {}))
     const result = await postHuld(BRAND, tr, '/clientlookup', {}, { timeoutMs: 1000, retryOn401: true })
     expect(result).toEqual({ ok: false, kind: 'auth' })
     expect(callsTo(mock, HULD)).toHaveLength(0)
   })
 
   it('reports a timeout and an abort distinctly', async () => {
-    const mock = installFetch((_url, init) => new Promise((_resolve, reject) => {
+    installFetch((_url, init) => new Promise((_resolve, reject) => {
       init.signal?.addEventListener('abort', () => reject(new Error('aborted')))
     }))
     expect(await postHuld(BRAND, tr, '/x', {}, { timeoutMs: 20, retryOn401: false })).toEqual({ ok: false, kind: 'timeout' })
@@ -217,13 +219,3 @@ describe('postHuld', () => {
     expect(callsTo(mock, HULD)).toHaveLength(0)
   })
 })
-
-function vi_fetchAuthFail() {
-  return installFetchRaw(url => (url === `https://${TR_AUTH0_DOMAIN}/oauth/token` ? json(403, {}) : json(200, {})))
-}
-
-function installFetchRaw(route: (url: string) => Response) {
-  const mock = installFetch(() => json(200, {}))
-  mock.mockImplementation(async (input: string | URL | Request) => route(String(input)))
-  return mock
-}

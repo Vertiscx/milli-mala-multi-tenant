@@ -2,9 +2,9 @@
  * The gate every TR route passes first: tenant has a TR section, the
  * sidebar app's X-Api-Key matches, and the agent is identified.
  *
- * resolveAgent is the one place agent identity comes from (design §12
- * gate). If the Auth0 login spike fails, the D1 fallback (ticket-history
- * witness) replaces this function and nothing in smari/ or eauth/ changes.
+ * resolveAgent is the one place agent identity comes from, so another
+ * way of identifying the agent can replace it without changes in smari/
+ * or eauth/.
  */
 
 import { createHash, timingSafeEqual } from 'node:crypto'
@@ -52,6 +52,13 @@ export async function authenticateTrRequest(
   const agent = await resolveAgent(req, tr)
   if (!agent) return UNAUTHORIZED
   return { brandId: req.tenantConfig.brand_id, tr, agent }
+}
+
+/** A Zendesk ticket ID from a request body (number or digit string), or null. */
+export function parseTicketId(value: unknown): string | null {
+  if (typeof value === 'number' && Number.isSafeInteger(value) && value > 0) return String(value)
+  if (typeof value === 'string' && /^[1-9]\d{0,19}$/.test(value)) return value
+  return null
 }
 
 export function isTrContext(value: TrContext | HandlerResult): value is TrContext {

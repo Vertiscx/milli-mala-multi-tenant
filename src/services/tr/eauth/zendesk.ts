@@ -1,12 +1,12 @@
 /**
  * e-auth's own Zendesk access: the ticket brand check before a push, and
- * the internal note when an attempt ends (design D3, D7).
+ * the internal note when an attempt ends.
  *
  * Client Credentials grant with e-auth's own OAuth settings and its own
  * token cache — same flow as ticketUpdate/ticketCreate, deliberately a
  * separate copy: services don't import each other. The note is therefore
  * authored by the integration user, with the verified agent named in the
- * text (D7).
+ * text.
  */
 
 import { createLogger, capBody } from '../../../platform/logger.js'
@@ -49,8 +49,12 @@ async function fetchToken(brandId: string, subdomain: string, oauth: TrEauthConf
     logger.error('Zendesk OAuth token request failed', { brand_id: brandId, status: response.status, body: capBody(text) })
     throw new Error(`Zendesk OAuth token request failed: ${response.status}`)
   }
-  const token = await response.json() as { access_token: string; expires_in: number }
-  const ttlMs = Math.max((token.expires_in ?? 0) * 1000 - TOKEN_EXPIRY_BUFFER_MS, MIN_CACHE_TTL_MS)
+  const token = await response.json() as { access_token?: unknown; expires_in?: unknown }
+  if (typeof token.access_token !== 'string' || !token.access_token) {
+    throw new Error('Zendesk OAuth token response had no access_token')
+  }
+  const expiresIn = typeof token.expires_in === 'number' ? token.expires_in : 0
+  const ttlMs = Math.max(expiresIn * 1000 - TOKEN_EXPIRY_BUFFER_MS, MIN_CACHE_TTL_MS)
   tokenCache.set(brandId, { accessToken: token.access_token, expiresAt: Date.now() + ttlMs })
   return token.access_token
 }

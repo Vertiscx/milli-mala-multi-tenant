@@ -2,7 +2,7 @@
  * POST /v1/tr/smari/clientlookup — TR customer card for a kennitala.
  *
  * Body: { brand_id, nationalId, ticket_id? }. ticket_id is recorded in
- * the audit only; Smári does no ticket check (design §6).
+ * the audit only; a read-only lookup needs no ticket check.
  * employeeEmail sent to TR is always the verified agent's, never from the
  * body.
  *
@@ -12,19 +12,13 @@
 
 import type { GatewayRequest } from '../../../platform/http/routes.js'
 import type { HandlerResult } from '../../../platform/types.js'
-import { authenticateTrRequest, isTrContext } from '../shared/request.js'
+import { authenticateTrRequest, isTrContext, parseTicketId } from '../shared/request.js'
 import { isValidKennitala, maskKennitala, normalizeKennitala } from '../shared/kennitala.js'
 import { postHuld } from '../shared/huldClient.js'
 import { writeTrAudit } from '../shared/audit.js'
 import { mapClientLookup } from './mapper.js'
 
 const LOOKUP_TIMEOUT_MS = 20_000
-
-function ticketIdFrom(value: unknown): string | null {
-  if (typeof value === 'number' && Number.isSafeInteger(value) && value > 0) return String(value)
-  if (typeof value === 'string' && /^\d{1,20}$/.test(value)) return value
-  return null
-}
 
 export async function handleClientLookup(req: GatewayRequest): Promise<HandlerResult> {
   const ctx = await authenticateTrRequest(req, 'smari')
@@ -36,7 +30,7 @@ export async function handleClientLookup(req: GatewayRequest): Promise<HandlerRe
     return { status: 400, body: { outcome: 'invalid_national_id' } }
   }
   const nationalId = normalizeKennitala(raw)
-  const ticketId = ticketIdFrom(req.body.ticket_id)
+  const ticketId = parseTicketId(req.body.ticket_id)
 
   const result = await postHuld(ctx.brandId, ctx.tr, '/clientlookup',
     { nationalId, employeeEmail: ctx.agent.email },

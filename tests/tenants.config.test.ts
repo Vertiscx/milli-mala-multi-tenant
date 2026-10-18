@@ -438,7 +438,7 @@ describe('loadTenants — TR services (Tryggingastofnun main brand)', () => {
     expect(() => loadTenants(env)).toThrow('TRYGGINGASTOFNUN_TR_AGENT_AUTH_AUDIENCE')
   })
 
-  it('never gives the internal TR brand a tr section (design D6)', () => {
+  it('never gives the internal TR brand a tr section', () => {
     const env = { ...validEnv, ...trEnv, TRYGGINGASTOFNUN_TR_SMARI_ENABLED: 'true', TRYGGINGASTOFNUN_TR_EAUTH_ENABLED: 'true' }
     expect(byBrand(env, '36102499292434').services.tr).toBeUndefined()
   })

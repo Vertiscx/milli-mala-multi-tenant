@@ -1,5 +1,5 @@
 /**
- * In-memory e-ID attempts and their state machine (design D2, §7).
+ * In-memory e-ID attempts and their state machine.
  *
  * pending → verified | failed | cancelled | expired, exactly once: the
  * first terminal transition wins and later ones (a late TR answer after
@@ -26,7 +26,6 @@ export interface Attempt {
   ticketId: string
   agentEmail: string
   targetMasked: string
-  targetKind: 'kennitala' | 'phone'
   status: AttemptStatus
   reason?: FailReason
   nationalId?: string
@@ -41,6 +40,9 @@ export interface Attempt {
   auditStore?: AuditStore
 }
 
+/** What onFinish receives: an attempt that has just reached its final state. */
+export type FinishedAttempt = Attempt & { status: TerminalStatus; endedAt: number }
+
 export interface Finish {
   status: TerminalStatus
   reason?: FailReason
@@ -48,7 +50,7 @@ export interface Finish {
 }
 
 // Terminal attempts stay readable this long after they expire, so a slow
-// poll still sees the outcome (design §7).
+// poll still sees the outcome.
 const RETAIN_AFTER_EXPIRY_MS = 10 * 60_000
 // Hard memory bound. Finished attempts are evicted (oldest first) to make
 // room, so only pending attempts can fill it — and those are capped per
@@ -60,7 +62,7 @@ export const MAX_PENDING_PER_AGENT = 3
 export class AttemptStore {
   private attempts = new Map<string, Attempt>()
 
-  constructor(private onFinish: (attempt: Attempt) => void) {}
+  constructor(private onFinish: (attempt: FinishedAttempt) => void) {}
 
   get size(): number {
     return this.attempts.size
@@ -110,7 +112,7 @@ export class AttemptStore {
     attempt.endedAt = now
     clearTimeout(attempt.expiryTimer)
     attempt.abort.abort()
-    this.onFinish(attempt)
+    this.onFinish(attempt as FinishedAttempt)
     return true
   }
 
