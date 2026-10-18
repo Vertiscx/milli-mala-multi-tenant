@@ -155,7 +155,9 @@ function trSection(
       agentAuth: {
         domain: requireEnv(n('AGENT_AUTH_DOMAIN'), env),
         audience: requireEnv(n('AGENT_AUTH_AUDIENCE'), env),
+        clientId: requireEnv(n('AGENT_AUTH_CLIENT_ID'), env),
         emailClaim: requireEnv(n('AGENT_AUTH_EMAIL_CLAIM'), env),
+        emailVerifiedClaim: requireEnv(n('AGENT_AUTH_EMAIL_VERIFIED_CLAIM'), env),
       },
       ...(smari ? { smari: { enabled: true as const } } : {}),
       ...(eauth

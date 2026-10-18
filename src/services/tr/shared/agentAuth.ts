@@ -8,7 +8,11 @@
  *
  * Checks: RS256 only (pinned, no "none"/HS256 downgrade), signature
  * against TR's published JWKS, issuer, audience, exp/nbf with a small
- * clock skew, and a well-formed email in the configured claim.
+ * clock skew, that the token was issued to the TR Smári app itself (azp),
+ * that TR marked the email verified, and a well-formed email in the
+ * configured claim. The azp and verified checks stop a token from another
+ * TR Auth0 app, or from an account someone signed up with a colleague's
+ * address, from passing as that colleague.
  *
  * Built on node:crypto rather than a JWT library to keep the dependency
  * surface unchanged.
@@ -36,15 +40,23 @@ export interface VerifiedAgent {
 
 interface JwksEntry {
   keys: Map<string, KeyObject>
-  fetchedAt: number
+  fetchedAt: number          // last successful fetch
 }
 
 // Keyed by Auth0 domain.
 const jwksCache = new Map<string, JwksEntry>()
+// Last fetch attempt per domain, successful or not. Throttles refetches
+// even while Auth0 is failing or before the first success.
+const lastAttemptAt = new Map<string, number>()
+// One shared in-flight fetch per domain, so a burst of requests causes a
+// single download.
+const inFlight = new Map<string, Promise<Map<string, KeyObject> | null>>()
 
 /** Test seam: forget cached signing keys. */
 export function clearJwksCache(): void {
   jwksCache.clear()
+  lastAttemptAt.clear()
+  inFlight.clear()
 }
 
 async function fetchJwks(domain: string): Promise<Map<string, KeyObject>> {
@@ -64,22 +76,42 @@ async function fetchJwks(domain: string): Promise<Map<string, KeyObject>> {
   return keys
 }
 
+/** Refresh the domain's keys once, sharing the fetch between concurrent callers. */
+function refreshJwks(domain: string, now: number): Promise<Map<string, KeyObject> | null> {
+  const pending = inFlight.get(domain)
+  if (pending) return pending
+  lastAttemptAt.set(domain, now)
+  const request = fetchJwks(domain)
+    .then(keys => {
+      jwksCache.set(domain, { keys, fetchedAt: Date.now() })
+      return keys
+    })
+    .catch(err => {
+      logger.warn('Could not fetch TR Auth0 signing keys', { domain, error: (err as Error).message })
+      return null
+    })
+    .finally(() => inFlight.delete(domain))
+  inFlight.set(domain, request)
+  return request
+}
+
 async function getSigningKey(domain: string, kid: string): Promise<KeyObject | null> {
   const now = Date.now()
   const entry = jwksCache.get(domain)
   const fresh = entry && now - entry.fetchedAt < JWKS_MAX_AGE_MS
   if (fresh && entry.keys.has(kid)) return entry.keys.get(kid)!
-  if (entry && now - entry.fetchedAt < JWKS_REFETCH_MIN_INTERVAL_MS) return entry.keys.get(kid) ?? null
 
-  try {
-    const keys = await fetchJwks(domain)
-    jwksCache.set(domain, { keys, fetchedAt: now })
-    return keys.get(kid) ?? null
-  } catch (err) {
-    logger.warn('Could not fetch TR Auth0 signing keys', { domain, error: (err as Error).message })
-    // Keep serving from a stale set rather than lock every agent out.
+  // Throttled: at most one download per minute per domain, whatever the outcome.
+  const lastAttempt = lastAttemptAt.get(domain)
+  if (lastAttempt !== undefined && now - lastAttempt < JWKS_REFETCH_MIN_INTERVAL_MS) {
+    const pending = inFlight.get(domain)
+    if (pending) return (await pending)?.get(kid) ?? jwksCache.get(domain)?.keys.get(kid) ?? null
     return entry?.keys.get(kid) ?? null
   }
+
+  const keys = await refreshJwks(domain, now)
+  // On failure, keep serving from a stale set rather than lock every agent out.
+  return keys?.get(kid) ?? (keys ? null : entry?.keys.get(kid) ?? null)
 }
 
 function decodeSegment(segment: string): Record<string, unknown> | null {
@@ -109,7 +141,7 @@ export async function verifyAgentToken(
   const payload = decodeSegment(payloadB64)
   if (!header || !payload) return null
   if (header.alg !== 'RS256' || typeof header.kid !== 'string') {
-    logger.warn('Agent token rejected: unexpected alg or missing kid', { alg: String(header.alg) })
+    logger.warn('Agent token rejected: unexpected alg or missing kid', { alg: String(header.alg).slice(0, 16) })
     return null
   }
 
@@ -142,6 +174,15 @@ export async function verifyAgentToken(
   }
   if (payload.nbf !== undefined && (typeof payload.nbf !== 'number' || payload.nbf - CLOCK_SKEW_SECONDS > nowSeconds)) {
     logger.warn('Agent token rejected: not yet valid')
+    return null
+  }
+
+  if (payload.azp !== agentAuth.clientId) {
+    logger.warn('Agent token rejected: issued to another application')
+    return null
+  }
+  if (payload[agentAuth.emailVerifiedClaim] !== true) {
+    logger.warn('Agent token rejected: email not verified')
     return null
   }
 

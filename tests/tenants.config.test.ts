@@ -389,7 +389,9 @@ describe('loadTenants — TR services (Tryggingastofnun main brand)', () => {
     TRYGGINGASTOFNUN_TR_AUTH0_CLIENT_SECRET: testSecret('trygg-tr-auth0-secret', 40),
     TRYGGINGASTOFNUN_TR_AGENT_AUTH_DOMAIN: 'tr-test.eu.auth0.com',
     TRYGGINGASTOFNUN_TR_AGENT_AUTH_AUDIENCE: 'https://milli-mala.tr-services',
+    TRYGGINGASTOFNUN_TR_AGENT_AUTH_CLIENT_ID: 'tr-smari-spa-client',
     TRYGGINGASTOFNUN_TR_AGENT_AUTH_EMAIL_CLAIM: 'https://tr.is/email',
+    TRYGGINGASTOFNUN_TR_AGENT_AUTH_EMAIL_VERIFIED_CLAIM: 'https://tr.is/email_verified',
     TRYGGINGASTOFNUN_TR_EAUTH_ZENDESK_OAUTH_CLIENT_ID: 'tr-eauth-zd-client',
     TRYGGINGASTOFNUN_TR_EAUTH_ZENDESK_OAUTH_CLIENT_SECRET: testSecret('trygg-tr-eauth-zd-secret', 40),
   }
@@ -404,7 +406,13 @@ describe('loadTenants — TR services (Tryggingastofnun main brand)', () => {
     const tr = byBrand({ ...validEnv, ...trEnv, TRYGGINGASTOFNUN_TR_SMARI_ENABLED: 'true' }, '11204917066386').services.tr!
     expect(tr.smari).toEqual({ enabled: true })
     expect(tr.eauth).toBeUndefined()
-    expect(tr.agentAuth).toEqual({ domain: 'tr-test.eu.auth0.com', audience: 'https://milli-mala.tr-services', emailClaim: 'https://tr.is/email' })
+    expect(tr.agentAuth).toEqual({
+      domain: 'tr-test.eu.auth0.com',
+      audience: 'https://milli-mala.tr-services',
+      clientId: 'tr-smari-spa-client',
+      emailClaim: 'https://tr.is/email',
+      emailVerifiedClaim: 'https://tr.is/email_verified',
+    })
   })
 
   it('builds e-auth with defaults and per-tenant overrides', () => {

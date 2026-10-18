@@ -33,7 +33,9 @@ export interface TrServiceConfig {
   agentAuth: {                         // verifies the agent's own Auth0 access token
     domain: string
     audience: string
+    clientId: string                   // the TR Smári app's Auth0 client; tokens must carry it as azp
     emailClaim: string
+    emailVerifiedClaim: string         // claim TR's Auth0 Action sets to true for a verified email
   }
   smari?: { enabled: true }
   eauth?: TrEauthConfig

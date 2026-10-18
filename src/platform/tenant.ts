@@ -321,7 +321,9 @@ export function validateTrConfig(
   if (!tr.auth0?.clientSecret) missing.push('auth0.clientSecret')
   if (!tr.agentAuth?.domain) missing.push('agentAuth.domain')
   if (!tr.agentAuth?.audience) missing.push('agentAuth.audience')
+  if (!tr.agentAuth?.clientId) missing.push('agentAuth.clientId')
   if (!tr.agentAuth?.emailClaim) missing.push('agentAuth.emailClaim')
+  if (!tr.agentAuth?.emailVerifiedClaim) missing.push('agentAuth.emailVerifiedClaim')
   if (tr.eauth) {
     if (!tr.eauth.zendeskOAuth?.clientId) missing.push('eauth.zendeskOAuth.clientId')
     if (!tr.eauth.zendeskOAuth?.clientSecret) missing.push('eauth.zendeskOAuth.clientSecret')
@@ -345,6 +347,13 @@ export function validateTrConfig(
     if (!AUTH0_DOMAIN_PATTERN.test(domain)) {
       throw new Error(`Invalid tenant config for "${label}": ${field} must be a bare hostname (got "${domain}")`)
     }
+  }
+
+  // The agent-login audience must be its own Auth0 API. If it equalled the
+  // Huld machine audience, any TR user token for Huld would pass as an
+  // agent login.
+  if (tr.agentAuth.audience === tr.auth0.audience) {
+    throw new Error(`Invalid tenant config for "${label}": tr.agentAuth.audience must differ from tr.auth0.audience`)
   }
 
   // Same HTTPS + no-private-address rule as archive endpoints (SSRF via config).

@@ -5,11 +5,11 @@ import { postHuld } from '../../src/services/tr/shared/huldClient.js'
 import { clearAllTrTokens } from '../../src/services/tr/shared/trAuth0.js'
 import { authenticateTrRequest, isTrContext } from '../../src/services/tr/shared/request.js'
 import {
-  AGENT_AUDIENCE, AGENT_DOMAIN, BRAND, EMAIL_CLAIM, HULD, TR_AUTH0_DOMAIN,
+  AGENT_AUDIENCE, AGENT_DOMAIN, BRAND, EMAIL_CLAIM, HULD, SPA_CLIENT_ID, TR_AUTH0_DOMAIN, VERIFIED_CLAIM,
   callsTo, installFetch, json, makeReq, makeTenant, makeTrConfig, signToken
 } from './helpers.js'
 
-const agentAuth = { domain: AGENT_DOMAIN, audience: AGENT_AUDIENCE, emailClaim: EMAIL_CLAIM }
+const agentAuth = { domain: AGENT_DOMAIN, audience: AGENT_AUDIENCE, clientId: SPA_CLIENT_ID, emailClaim: EMAIL_CLAIM, emailVerifiedClaim: VERIFIED_CLAIM }
 
 beforeEach(() => {
   clearJwksCache()
@@ -87,6 +87,17 @@ describe('verifyAgentToken', () => {
     expect(await verifyAgentToken(signToken({ exp: now - 30 }), agentAuth)).toEqual({ email: 'anna@tr.is' })
   })
 
+  it('rejects a token issued to another TR Auth0 application (azp)', async () => {
+    expect(await verifyAgentToken(signToken({ azp: 'citizen-portal-client' }), agentAuth)).toBeNull()
+    expect(await verifyAgentToken(signToken({ azp: undefined }), agentAuth)).toBeNull()
+  })
+
+  it('rejects an email TR has not marked verified', async () => {
+    expect(await verifyAgentToken(signToken({ [VERIFIED_CLAIM]: false }), agentAuth)).toBeNull()
+    expect(await verifyAgentToken(signToken({ [VERIFIED_CLAIM]: 'true' }), agentAuth)).toBeNull()
+    expect(await verifyAgentToken(signToken({ [VERIFIED_CLAIM]: undefined }), agentAuth)).toBeNull()
+  })
+
   it('rejects a token without a usable email claim', async () => {
     expect(await verifyAgentToken(signToken({ [EMAIL_CLAIM]: undefined }), agentAuth)).toBeNull()
     expect(await verifyAgentToken(signToken({ [EMAIL_CLAIM]: 'not-an-email' }), agentAuth)).toBeNull()
@@ -96,6 +107,20 @@ describe('verifyAgentToken', () => {
     const mock = installFetch(() => json(404, {}))
     await verifyAgentToken(signToken(), agentAuth)
     await verifyAgentToken(signToken(), agentAuth)
+    expect(callsTo(mock, `https://${AGENT_DOMAIN}/`)).toHaveLength(1)
+  })
+
+  it('throttles key downloads while Auth0 is failing, including before the first success', async () => {
+    const mock = installFetch(() => json(404, {}))
+    mock.mockImplementation(async () => json(503, {}))
+    for (let i = 0; i < 5; i++) expect(await verifyAgentToken(signToken(), agentAuth)).toBeNull()
+    expect(mock).toHaveBeenCalledTimes(1)
+  })
+
+  it('shares one key download between concurrent requests', async () => {
+    const mock = installFetch(() => json(404, {}))
+    const results = await Promise.all(Array.from({ length: 10 }, () => verifyAgentToken(signToken(), agentAuth)))
+    expect(results.every(r => r?.email === 'anna@tr.is')).toBe(true)
     expect(callsTo(mock, `https://${AGENT_DOMAIN}/`)).toHaveLength(1)
   })
 

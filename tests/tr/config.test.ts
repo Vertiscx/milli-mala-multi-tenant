@@ -11,8 +11,8 @@ describe('validateTrConfig', () => {
   })
 
   it('names every missing field', () => {
-    const tr = makeTrConfig({ apiKey: '', agentAuth: { domain: '', audience: 'a', emailClaim: '' } })
-    expect(() => validateTrConfig(tr, 'TR')).toThrow('missing tr apiKey, agentAuth.domain, agentAuth.emailClaim')
+    const tr = makeTrConfig({ apiKey: '', agentAuth: { domain: '', audience: 'a', clientId: '', emailClaim: '', emailVerifiedClaim: '' } })
+    expect(() => validateTrConfig(tr, 'TR')).toThrow('missing tr apiKey, agentAuth.domain, agentAuth.clientId, agentAuth.emailClaim, agentAuth.emailVerifiedClaim')
   })
 
   it('requires at least one sub-service', () => {
@@ -31,8 +31,14 @@ describe('validateTrConfig', () => {
   })
 
   it('rejects an Auth0 domain given as a URL', () => {
-    const tr = makeTrConfig({ agentAuth: { domain: 'https://tr.eu.auth0.com/', audience: 'a', emailClaim: 'e' } })
+    const tr = makeTrConfig({ agentAuth: { ...makeTrConfig().agentAuth, domain: 'https://tr.eu.auth0.com/' } })
     expect(() => validateTrConfig(tr, 'TR')).toThrow('tr.agentAuth.domain must be a bare hostname')
+  })
+
+  it('refuses an agent-login audience equal to the Huld machine audience', () => {
+    const base = makeTrConfig()
+    const tr = makeTrConfig({ agentAuth: { ...base.agentAuth, audience: base.auth0.audience } })
+    expect(() => validateTrConfig(tr, 'TR')).toThrow('tr.agentAuth.audience must differ from tr.auth0.audience')
   })
 
   it('checks e-auth numbers and requires the attempt to outlive the TR timeout', () => {

@@ -14,6 +14,8 @@ export const API_KEY = 'tr-sidebar-api-key-that-is-long-enough-01'
 export const AGENT_DOMAIN = 'tr-agents.eu.auth0.com'
 export const AGENT_AUDIENCE = 'https://milli-mala.tr-services'
 export const EMAIL_CLAIM = 'https://tr.is/email'
+export const VERIFIED_CLAIM = 'https://tr.is/email_verified'
+export const SPA_CLIENT_ID = 'tr-smari-spa-client'
 export const HULD = 'https://huldtest.tr.is/zendesktest/api/protected/v1'
 export const TR_AUTH0_DOMAIN = 'tr-test.eu.auth0.com'
 export const KID = 'test-kid-1'
@@ -39,7 +41,9 @@ export function signToken(
     sub: 'auth0|agent-1',
     iat: now,
     exp: now + 3600,
+    azp: SPA_CLIENT_ID,
     [EMAIL_CLAIM]: 'Anna@TR.is',
+    [VERIFIED_CLAIM]: true,
     ...claims
   }
   const data = `${b64url(header)}.${b64url(payload)}`
@@ -54,7 +58,7 @@ export function makeTrConfig(overrides: Partial<TrServiceConfig> = {}): TrServic
     apiKey: API_KEY,
     huld: { baseUrl: HULD },
     auth0: { domain: TR_AUTH0_DOMAIN, audience: 'https://zendesk.dev.tr.is', clientId: 'tr-m2m-client', clientSecret: 'tr-m2m-secret-long-enough' },
-    agentAuth: { domain: AGENT_DOMAIN, audience: AGENT_AUDIENCE, emailClaim: EMAIL_CLAIM },
+    agentAuth: { domain: AGENT_DOMAIN, audience: AGENT_AUDIENCE, clientId: SPA_CLIENT_ID, emailClaim: EMAIL_CLAIM, emailVerifiedClaim: VERIFIED_CLAIM },
     smari: { enabled: true },
     eauth: {
       hashValueMode: 'code',
