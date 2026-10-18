@@ -50,7 +50,12 @@ export interface Finish {
 // Terminal attempts stay readable this long after they expire, so a slow
 // poll still sees the outcome (design §7).
 const RETAIN_AFTER_EXPIRY_MS = 10 * 60_000
-export const MAX_ATTEMPTS = 1_000
+// Hard memory bound. Finished attempts are evicted (oldest first) to make
+// room, so only pending attempts can fill it — and those are capped per
+// agent and last at most attemptTtlSeconds, so one agent can't lock
+// everyone else out.
+export const MAX_ATTEMPTS = 5_000
+export const MAX_PENDING_PER_AGENT = 3
 
 export class AttemptStore {
   private attempts = new Map<string, Attempt>()
@@ -61,9 +66,19 @@ export class AttemptStore {
     return this.attempts.size
   }
 
-  /** Returns null when the store is full (after sweeping). */
+  /** Pending attempts this agent has open on this brand. */
+  pendingFor(brandId: string, agentEmail: string): number {
+    let n = 0
+    for (const a of this.attempts.values()) {
+      if (a.status === 'pending' && a.brandId === brandId && a.agentEmail === agentEmail) n++
+    }
+    return n
+  }
+
+  /** Returns null only when the store is full of pending attempts. */
   create(input: Omit<Attempt, 'id' | 'status' | 'createdAt' | 'expiresAt' | 'note' | 'abort'>, ttlMs: number, now = Date.now()): Attempt | null {
     if (this.attempts.size >= MAX_ATTEMPTS) this.sweep(now)
+    if (this.attempts.size >= MAX_ATTEMPTS) this.evictFinished()
     if (this.attempts.size >= MAX_ATTEMPTS) return null
 
     const attempt: Attempt = {
@@ -107,6 +122,15 @@ export class AttemptStore {
         this.attempts.delete(id)
       }
     }
+  }
+
+  /** Make room by dropping the oldest finished attempt. */
+  private evictFinished(): void {
+    let oldest: Attempt | undefined
+    for (const a of this.attempts.values()) {
+      if (a.status !== 'pending' && (!oldest || (a.endedAt ?? 0) < (oldest.endedAt ?? 0))) oldest = a
+    }
+    if (oldest) this.attempts.delete(oldest.id)
   }
 
   clear(): void {

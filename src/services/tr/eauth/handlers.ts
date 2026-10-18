@@ -24,7 +24,7 @@ import { authenticateTrRequest, isTrContext, type TrContext } from '../shared/re
 import { maskTarget, parseEidTarget } from '../shared/kennitala.js'
 import { postHuld } from '../shared/huldClient.js'
 import { writeTrAudit } from '../shared/audit.js'
-import { AttemptStore, type Attempt } from './attempts.js'
+import { AttemptStore, MAX_PENDING_PER_AGENT, type Attempt } from './attempts.js'
 import { SlidingWindowLimiter } from './rateLimit.js'
 import { deriveHashValue, generateSecurityCode } from './securityCode.js'
 import { mapEidOutcome } from './mapper.js'
@@ -128,11 +128,19 @@ export async function handleStartAttempt(req: GatewayRequest): Promise<HandlerRe
   const agentKey = `${ctx.brandId}:agent:${ctx.agent.email}`
   const targetKey = `${ctx.brandId}:target:${target.value}`
   limiter.prune(Math.max(perAgent.windowSeconds, perTarget.windowSeconds) * 1000, now)
-  if (!limiter.allows(agentKey, perAgent.max, perAgent.windowSeconds * 1000, now) ||
+  if (store.pendingFor(ctx.brandId, ctx.agent.email) >= MAX_PENDING_PER_AGENT ||
+      !limiter.allows(agentKey, perAgent.max, perAgent.windowSeconds * 1000, now) ||
       !limiter.allows(targetKey, perTarget.max, perTarget.windowSeconds * 1000, now)) {
     logger.warn('e-auth rate limited', { brand_id: ctx.brandId, agent: ctx.agent.email, target: maskTarget(target) })
     return { status: 429, body: { outcome: 'rate_limited' } }
   }
+  // Count the attempt now, before the first await. Recording after the
+  // ticket check let parallel requests all pass allows() before any of
+  // them recorded, pushing to one phone many times. A start that later
+  // fails (wrong brand, Zendesk down) still counts, which also caps how
+  // many ticket lookups one agent can trigger.
+  limiter.record(agentKey, now)
+  limiter.record(targetKey, now)
 
   const subdomain = req.tenantConfig.zendesk.subdomain
   const ticketCheck = await checkTicketBrand(ctx.brandId, subdomain, eauth.zendeskOAuth, ticketId)
@@ -153,8 +161,6 @@ export async function handleStartAttempt(req: GatewayRequest): Promise<HandlerRe
     logger.error('e-auth attempt store full', { brand_id: ctx.brandId })
     return { status: 503, body: { outcome: 'error' } }
   }
-  limiter.record(agentKey, now)
-  limiter.record(targetKey, now)
 
   const securityCode = generateSecurityCode()
   const hashValue = deriveHashValue(securityCode, eauth.hashValueMode)

@@ -247,11 +247,39 @@ describe('e-auth checks before any push', () => {
   })
 
   it('rate-limits per target', async () => {
-    setup(never)
-    for (let i = 0; i < 3; i++) expect((await start()).status).toBe(200)
+    // TR declines at once, so attempts end and the pending cap stays out of the way.
+    setup(() => json(422, {}))
+    for (let i = 0; i < 3; i++) {
+      expect((await start()).status).toBe(200)
+      await settleEauth()
+    }
     expect(await start()).toEqual({ status: 429, body: { outcome: 'rate_limited' } })
     // A different target is still allowed for the same agent.
     expect((await start({ phoneNumberOrNationalId: '8912345' })).status).toBe(200)
+  })
+
+  it('cannot be raced: parallel starts for one target push at most the limit', async () => {
+    const mock = setup(never)
+    const results = await Promise.all(Array.from({ length: 20 }, () => start()))
+    expect(results.filter(r => r.status === 200)).toHaveLength(3)
+    expect(results.filter(r => r.status === 429)).toHaveLength(17)
+    await vi.waitFor(() => expect(callsTo(mock, `${HULD}/authentication`)).toHaveLength(3))
+  })
+
+  it('counts a start whose ticket check fails, so lookups are rate-limited too', async () => {
+    setup(never, { ticketBrand: '99999' })
+    for (let i = 0; i < 3; i++) expect((await start()).body).toEqual({ outcome: 'brand_mismatch' })
+    expect(await start()).toEqual({ status: 429, body: { outcome: 'rate_limited' } })
+  })
+
+  it('caps how many pending attempts one agent can hold', async () => {
+    setup(never)
+    for (const phone of ['8912341', '8912342', '8912343']) {
+      expect((await start({ phoneNumberOrNationalId: phone })).status).toBe(200)
+    }
+    expect(await start({ phoneNumberOrNationalId: '8912344' })).toEqual({ status: 429, body: { outcome: 'rate_limited' } })
+    const other = signToken({ 'https://tr.is/email': 'bjorn@tr.is' })
+    expect((await start({ phoneNumberOrNationalId: '8912344' }, { token: other })).status).toBe(200)
   })
 
   it('rate-limits per agent', async () => {
@@ -326,7 +354,21 @@ describe('AttemptStore', () => {
     expect(s.get(a.id)).toBeUndefined()
   })
 
-  it('refuses new attempts when full', () => {
+  it('makes room by evicting the oldest finished attempt instead of refusing', () => {
+    const s = new AttemptStore(() => {})
+    const first = s.create(input, 60_000)!
+    s.finish(first.id, { status: 'cancelled' }, 1)
+    const second = s.create(input, 60_000)!
+    s.finish(second.id, { status: 'cancelled' }, 2)
+    for (let i = 2; i < MAX_ATTEMPTS; i++) s.create({ ...input, agentEmail: `a${i}@tr.is` }, 60_000)
+    expect(s.size).toBe(MAX_ATTEMPTS)
+    expect(s.create(input, 60_000)).not.toBeNull()
+    expect(s.get(first.id)).toBeUndefined()
+    expect(s.get(second.id)).toBeDefined()
+    s.clear()
+  })
+
+  it('refuses new attempts only when full of pending ones', () => {
     const s = new AttemptStore(() => {})
     for (let i = 0; i < MAX_ATTEMPTS; i++) expect(s.create(input, 60_000)).not.toBeNull()
     expect(s.create(input, 60_000)).toBeNull()
