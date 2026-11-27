@@ -116,7 +116,7 @@ Requires Node.js 20 or later.
 
 ```bash
 npm ci
-npm test              # 803 tests, about a second
+npm test              # 831 tests, about a second
 npm run typecheck
 ```
 
