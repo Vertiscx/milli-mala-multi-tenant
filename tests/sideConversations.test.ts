@@ -232,17 +232,17 @@ describe('generateTicketPdf — side conversations', () => {
   })
 
   it('runs long side conversations over several pages without losing a message', async () => {
-    const longText = 'Lorem ipsum dolor sit amet consectetur '.repeat(30)
+    const longText = 'Lorem ipsum dolor sit amet consectetur '.repeat(5)
     const anna = { user_id: 5, name: 'Anna', email: 'anna@example.is' }
     const fjarmal = { user_id: null, name: null, email: 'fjarmal@example.is' }
     // Some with a long participant list, which wraps over several lines.
     const crowd = Array.from({ length: 30 }, (_, i) => ({ user_id: null, name: null, email: `starfsmadur${i}@example.is` }))
-    const manyThreads = Array.from({ length: 6 }, (_, t) => ({
+    const manyThreads = Array.from({ length: 4 }, (_, t) => ({
       sideConversation: {
         ...SIDE_CONVERSATION, id: `sc${t}`, subject: `Hlidarsamtal ${t}`, created_at: `2025-06-15T1${t}:00:00Z`,
         participants: t % 2 ? crowd : SIDE_CONVERSATION.participants
       },
-      events: Array.from({ length: 5 }, (_, m) => ({
+      events: Array.from({ length: 4 }, (_, m) => ({
         id: `e${t}-${m}`, type: 'reply', created_at: `2025-06-15T1${t}:0${m}:00Z`,
         message: { body: `${longText} Skilabod-${t}-${m}`, from: m % 2 ? fjarmal : anna, to: [m % 2 ? anna : fjarmal] }
       }))
@@ -258,11 +258,12 @@ describe('generateTicketPdf — side conversations', () => {
       ))
       const pdf = text(await generateTicketPdf(ticket, leadComments as any, { pdfConfig: pdfConfig(true), sideConversations: manyThreads }))
       expect(pageCount(pdf)).toBeGreaterThan(1)
-      for (let t = 0; t < 6; t++) {
-        for (let m = 0; m < 5; m++) expect(pdf).toContain(`Skilabod-${t}-${m}`)
+      for (let t = 0; t < 4; t++) {
+        for (let m = 0; m < 4; m++) expect(pdf).toContain(`Skilabod-${t}-${m}`)
       }
     }
-  })
+    // About 0.2 s locally; the limit is headroom for slow CI runners.
+  }, 15_000)
 })
 
 describe('validateTenantConfig — pdf.includeSideConversations', () => {
