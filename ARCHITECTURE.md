@@ -322,7 +322,7 @@ In priority order.
 
 ## 12. Tests
 
-34 files, 810 tests, `npm test`. Highlights:
+34 files, 811 tests, `npm test`. Highlights:
 
 - `tests/integration.runtime-parity.test.ts` runs the same requests through the Node and Worker entry points and asserts identical responses.
 - `tests/cases.contract.test.ts` pins the `/v1/cases` envelope.
@@ -332,7 +332,7 @@ In priority order.
 - `tests/ticketCreate.test.ts` covers the ticket-create route: API key and Idempotency-Key checks, the restricted fields, the 401 retry, the 409, 422 and 502 mappings, the `comment.uploads` check, and that no submitted values reach the logs.
 - `tests/ticketCreate.uploads.test.ts` covers the upload route: every check runs before the body is read, the bytes reach Zendesk unchanged, the 20 MB cap, the token chaining, the error mappings, and that the filename is never logged.
 - `tests/zendesk.oauth.test.ts` covers the archive's Zendesk client in OAuth mode: the token request and scope, the per-brand cache and its expiry, the single 401 retry for reads and writes, attachment downloads without auth, the `createZendeskClient` choice between OAuth and Basic, and the fetch step end to end for an OAuth tenant.
-- `tests/sideConversations.test.ts` covers side conversations in the PDF: the list calls and their pagination (a `next_page` off the API base is refused), the `side_conversations:read` scope requested only when the option is on, the fetch step calling nothing when it is off and failing loudly when it is on and Zendesk refuses, the PDF section, and the config validation.
+- `tests/sideConversations.test.ts` covers side conversations in the PDF: the list calls and their pagination (a `next_page` off the API base is refused), the `side_conversations:read` scope requested only when the option is on, the fetch step calling nothing when it is off and failing loudly when it is on and Zendesk refuses, the PDF section (including long side conversations running over several pages), and the config validation.
 - `tests/userUpdate.test.ts` covers the user-update route: the key and identifier checks, lookup by id and by email (exact, case-insensitive matches only; 404, 409), that agents and admins are never updated, the dropped fields, the 401 retries, the 422, 429 (with `Retry-After`) and 502 mappings, and that no email, name or phone number reaches the logs.
 
 CI runs tests on Node 20 and 22 on every PR, plus CodeQL.
