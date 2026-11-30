@@ -230,6 +230,39 @@ describe('generateTicketPdf — side conversations', () => {
     expect(pdf.indexOf('greidsluna?')).toBeGreaterThan(-1)
     expect(pdf.indexOf('greidsluna?')).toBeLessThan(pdf.indexOf('Greidslan'))
   })
+
+  it('runs long side conversations over several pages without losing a message', async () => {
+    const longText = 'Lorem ipsum dolor sit amet consectetur '.repeat(30)
+    const anna = { user_id: 5, name: 'Anna', email: 'anna@example.is' }
+    const fjarmal = { user_id: null, name: null, email: 'fjarmal@example.is' }
+    // Some with a long participant list, which wraps over several lines.
+    const crowd = Array.from({ length: 30 }, (_, i) => ({ user_id: null, name: null, email: `starfsmadur${i}@example.is` }))
+    const manyThreads = Array.from({ length: 6 }, (_, t) => ({
+      sideConversation: {
+        ...SIDE_CONVERSATION, id: `sc${t}`, subject: `Hlidarsamtal ${t}`, created_at: `2025-06-15T1${t}:00:00Z`,
+        participants: t % 2 ? crowd : SIDE_CONVERSATION.participants
+      },
+      events: Array.from({ length: 5 }, (_, m) => ({
+        id: `e${t}-${m}`, type: 'reply', created_at: `2025-06-15T1${t}:0${m}:00Z`,
+        message: { body: `${longText} Skilabod-${t}-${m}`, from: m % 2 ? fjarmal : anna, to: [m % 2 ? anna : fjarmal] }
+      }))
+    })) as SideConversationThread[]
+    const pageCount = (pdf: string) => (pdf.match(/\/Type \/Page\b(?!s)/g) ?? []).length
+
+    // Vary how much of the first page the ticket's own comments fill, so
+    // the section, a side conversation and a single message each end up
+    // starting at the foot of a page in at least one of the runs.
+    for (let lead = 0; lead < 30; lead++) {
+      const leadComments = Array.from({ length: lead }, (_, i) => (
+        { id: i, body: `Athugasemd ${i}`, public: true, author_id: 1, created_at: '2025-06-15T09:00:00Z' }
+      ))
+      const pdf = text(await generateTicketPdf(ticket, leadComments as any, { pdfConfig: pdfConfig(true), sideConversations: manyThreads }))
+      expect(pageCount(pdf)).toBeGreaterThan(1)
+      for (let t = 0; t < 6; t++) {
+        for (let m = 0; m < 5; m++) expect(pdf).toContain(`Skilabod-${t}-${m}`)
+      }
+    }
+  })
 })
 
 describe('validateTenantConfig — pdf.includeSideConversations', () => {
