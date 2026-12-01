@@ -193,8 +193,8 @@ describe('loadTenants', () => {
     }
   })
 
-  it('includes side conversations for Þjóðskrá and Embætti landlæknis only, and sets it explicitly on every archive tenant', () => {
-    const on = ['Þjóðskrá', 'Embætti landlæknis']
+  it('includes side conversations for Þjóðskrá, Embætti landlæknis and Samgöngustofa only, and sets it explicitly on every archive tenant', () => {
+    const on = ['Þjóðskrá', 'Embætti landlæknis', 'Samgöngustofa']
     for (const t of loadTenants(validEnv).filter(t => t.services.archive)) {
       expect(t.services.archive!.pdf.includeSideConversations).toBe(on.includes(t.name))
     }

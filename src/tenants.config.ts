@@ -316,7 +316,7 @@ export function loadTenants(env: Record<string, string | undefined> = process.en
             companyName: 'Samgöngustofa',
             locale: 'is-IS',
             includeInternalNotes: true,
-            includeSideConversations: false,
+            includeSideConversations: true,
           },
         },
       },
