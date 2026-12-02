@@ -629,7 +629,7 @@ describe('userUpdateSection', () => {
 
 describe('loadTenants — Fjársýslan (ticket creation only)', () => {
   function fjarsyslan(env: Record<string, string | undefined> = validEnv) {
-    return loadTenants(env).find(t => t.brand_id === '21756185168530')!
+    return loadTenants(env).find(t => t.brand_id === '39257543620498')!
   }
 
   it('configures Fjársýslan with its brand, name and subdomain, and no Zendesk email, API token, OAuth or webhook secret', () => {

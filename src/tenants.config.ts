@@ -589,7 +589,11 @@ export function loadTenants(env: Record<string, string | undefined> = process.en
     {
       // Ticket creation only — no archive, so no Zendesk
       // email/apiToken/webhookSecret (those are archive-only).
-      brand_id: '21756185168530',
+      // For now this is Fjársýslan's brand on the digitaliceland sandbox
+      // (subdomain digitaliceland1790338694, set in
+      // FJARSYSLAN_ZENDESK_SUBDOMAIN). Moving to production means a new
+      // brand_id here and a new subdomain, key and OAuth client.
+      brand_id: '39257543620498',
       name: 'Fjársýslan',
       zendesk: {
         subdomain: requireEnv('FJARSYSLAN_ZENDESK_SUBDOMAIN', env),
