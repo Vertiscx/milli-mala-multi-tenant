@@ -14,11 +14,11 @@ Read [README.md](README.md) first for the short version and local setup. Read [O
 
 **The archive service** is the integration in production. An institution handles citizen correspondence in Zendesk and is obliged to file it in its official archive. The service receives a signed request naming a ticket, fetches the ticket from Zendesk, renders it to PDF, and uploads the PDF and any attachments into the institution's archive case. If the ticket has no case yet, it can ask the archive to create one and write the new case number back onto the ticket. Zendesk never sees archive credentials. Archive systems never see Zendesk credentials.
 
-Two archive products are supported: **OneSystems** and **GoPro**. Eleven institutions are configured today, and all of them use archiving.
+Two archive products are supported: **OneSystems** and **GoPro**. Twelve institutions are configured today. Eleven use archiving; Fjársýslan uses only ticket creation.
 
 **The ticket-update service** is the platform's second service. It lets a Zendesk trigger update a ticket through the Zendesk API using a per-tenant OAuth client (Client Credentials grant) instead of a Basic-auth API token, which is the direction Zendesk is moving. The gateway makes the API call itself, so the access token never travels back through Zendesk's trigger machinery or its logs. It shares nothing with the archive service but the platform underneath it.
 
-**The ticket-create service** is the third. It lets a system outside Zendesk — at first a web form's backend server — create a ticket in a tenant's brand, again through a per-tenant OAuth client of its own. The caller never holds Zendesk credentials: it holds only a milli-mála API key that can create tickets in one brand. Files are attached the same way: the caller uploads them through the gateway first and sends the returned tokens with the ticket.
+**The ticket-create service** is the third. It lets a system outside Zendesk — at first a web form's backend server — create a ticket in a tenant's brand, again through a per-tenant OAuth client of its own. The caller never holds Zendesk credentials: it holds only a milli-mála API key that can create tickets in one brand. Files are attached the same way: the caller uploads them through the gateway first and sends the returned tokens with the ticket. Þjóðskrá and Fjársýslan are set up for it.
 
 **The user-update service** lets a system outside Zendesk update an end user, through its own per-tenant API key and OAuth client. Þjóðskrá is the first tenant set up for it. Users, unlike tickets, belong to the Zendesk account rather than to a brand, so it is the one service whose reach is not limited to the tenant's own brand (section 9).
 
@@ -329,7 +329,7 @@ In priority order.
 
 ## 12. Tests
 
-35 files, 839 tests, `npm test`. Highlights:
+35 files, 848 tests, `npm test`. Highlights:
 
 - `tests/integration.runtime-parity.test.ts` runs the same requests through the Node and Worker entry points and asserts identical responses.
 - `tests/cases.contract.test.ts` pins the `/v1/cases` envelope.

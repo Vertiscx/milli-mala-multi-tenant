@@ -156,7 +156,8 @@ const TENANT_ENV: Record<string, string> = {
   LANDLAEKNIR_ZENDESK_WEBHOOK_SECRET: 'landlaeknir-zendesk-webhook-secret-01',
   LANDLAEKNIR_ONESYSTEMS_BASE_URL: ONESYS_BASE,
   LANDLAEKNIR_ONESYSTEMS_APP_KEY: 'landlaeknir-onesystems-app-key-01234',
-  LANDLAEKNIR_MALASKRA_API_KEY: MALASKRA_KEY
+  LANDLAEKNIR_MALASKRA_API_KEY: MALASKRA_KEY,
+  FJARSYSLAN_ZENDESK_SUBDOMAIN: 'digitaliceland'
 }
 
 const savedEnv: Record<string, string | undefined> = {}

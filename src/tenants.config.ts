@@ -586,5 +586,17 @@ export function loadTenants(env: Record<string, string | undefined> = process.en
         },
       },
     },
+    {
+      // Ticket creation only — no archive, so no Zendesk
+      // email/apiToken/webhookSecret (those are archive-only).
+      brand_id: '21756185168530',
+      name: 'Fjársýslan',
+      zendesk: {
+        subdomain: requireEnv('FJARSYSLAN_ZENDESK_SUBDOMAIN', env),
+      },
+      services: {
+        ...ticketCreateSection('FJARSYSLAN', env),
+      },
+    },
   ]
 }
