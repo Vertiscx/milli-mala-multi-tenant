@@ -372,16 +372,23 @@ describe('loadTenants', () => {
     expect(() => loadTenants(env)).toThrow('KERFISSTJORN_TEMPLATE_FIELD_ID')
   })
 
-  it('does not wire template/kennitala field IDs for the GoPro tenant (Vinnueftirlitið)', () => {
+  it('wires template, kennitala and case-number field IDs into the GoPro endpoint (Vinnueftirlitið)', () => {
     const env = {
       ...validEnv,
       VINNUEFTIRLIT_TEMPLATE_FIELD_ID: '33333',
       VINNUEFTIRLIT_KENNITALA_FIELD_ID: '44444',
+      VINNUEFTIRLIT_CASE_NUMBER_FIELD_ID: '55555',
     }
     const tenants = loadTenants(env)
-    const vinnueftirlit = tenants.find(t => t.name === 'Vinnueftirlitið')!
-    expect(vinnueftirlit.services.archive!.endpoints.gopro?.templateFieldId).toBeUndefined()
-    expect(vinnueftirlit.services.archive!.endpoints.gopro?.kennitalaFieldId).toBeUndefined()
+    const gopro = tenants.find(t => t.name === 'Vinnueftirlitið')!.services.archive!.endpoints.gopro
+    expect(gopro?.templateFieldId).toBe(33333)
+    expect(gopro?.kennitalaFieldId).toBe(44444)
+    expect(gopro?.caseNumberFieldId).toBe(55555)
+  })
+
+  it('leaves the GoPro field IDs undefined when unset (Vinnueftirlitið)', () => {
+    const gopro = loadTenants(validEnv).find(t => t.name === 'Vinnueftirlitið')!.services.archive!.endpoints.gopro
+    expect(gopro?.caseNumberFieldId).toBeUndefined()
   })
 })
 
