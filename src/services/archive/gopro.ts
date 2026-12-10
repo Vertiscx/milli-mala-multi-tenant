@@ -185,6 +185,12 @@ export class GoProClient implements DocClient {
    */
   async createCase({ caseTemplate, kennitala, caseName, externalId }: CreateCaseParams): Promise<CreateCaseResult> {
     const idNumber = normalizeKennitala(kennitala ?? '')
+    // Same rule as findCasesByKennitala: a partial value must never reach
+    // GoPro, in case its client matching also falls back to "begins with"
+    // and links someone else to the new case.
+    if (idNumber && idNumber.length !== 10) {
+      throw new Error('GoPro createCase needs a full 10-digit kennitala or none')
+    }
     const fallbackName = (caseName ?? '').trim() || `Zendesk ${externalId ?? 'case'}`
     const body = {
       templateId: caseTemplate,

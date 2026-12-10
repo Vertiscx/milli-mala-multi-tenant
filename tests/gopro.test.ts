@@ -400,6 +400,14 @@ describe('GoProClient', () => {
       expect(JSON.parse(fetchMock().mock.calls[1][1].body)).toEqual({ templateId: 'tpl-1', name: 'Zendesk ticket_9' })
     })
 
+    it('createCase: refuses a kennitala that is not exactly 10 digits, before calling GoPro', async () => {
+      await expect(client.createCase({ caseTemplate: 'tpl-1', kennitala: '0101' }))
+        .rejects.toThrow('GoPro createCase needs a full 10-digit kennitala or none')
+      await expect(client.createCase({ caseTemplate: 'tpl-1', kennitala: '01019029891' }))
+        .rejects.toThrow('GoPro createCase needs a full 10-digit kennitala or none')
+      expect(fetchMock()).not.toHaveBeenCalled()
+    })
+
     it('createCase: throws when GoPro returns no case number', async () => {
       fetchMock()
         .mockResolvedValueOnce(jsonOk(templates))

@@ -319,6 +319,22 @@ describe('handleCases', () => {
     expect(fetchMock()).not.toHaveBeenCalled()
   })
 
+  it('create.gopro with a partial kennitala → 400 validation, nothing fetched', async () => {
+    const result = await handleCases({
+      body: { ticket_id: 123, create: { gopro: { caseTemplate: GP_TEMPLATE, kennitala: '690923' } } },
+      headers: KEY,
+      tenantConfig: goproCreateTenant(),
+      docEndpoint: 'gopro'
+    })
+    expect(result.status).toBe(400)
+    expect(result.body).toEqual({
+      ok: false,
+      outcome: 'validation',
+      error: 'create.gopro.kennitala must be a full 10-digit kennitala'
+    })
+    expect(fetchMock()).not.toHaveBeenCalled()
+  })
+
   it('create.gopro rejected by GoPro → 502 create_failed, nothing uploaded', async () => {
     const calls = installGoProRouter({ createFails: true })
     const result = await handleCases({

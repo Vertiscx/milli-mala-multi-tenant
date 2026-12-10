@@ -131,6 +131,16 @@ export async function handleCases({ body, headers, tenantConfig, docEndpoint, au
           }
         }
       }
+      if (namespace === 'gopro' && kennitala && kennitala.replace(/\D+/g, '').length !== 10) {
+        return {
+          status: 400,
+          body: {
+            ok: false,
+            outcome: 'validation',
+            error: 'create.gopro.kennitala must be a full 10-digit kennitala'
+          }
+        }
+      }
       createParams = {
         namespace,
         caseTemplate,
