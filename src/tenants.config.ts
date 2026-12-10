@@ -276,8 +276,13 @@ export function loadTenants(env: Record<string, string | undefined> = process.en
             gopro: {
               type: 'gopro',
               baseUrl: requireEnv('VINNUEFTIRLIT_GOPRO_BASE_URL', env),
-              username: requireEnv('VINNUEFTIRLIT_GOPRO_USERNAME', env),
-              password: requireEnv('VINNUEFTIRLIT_GOPRO_PASSWORD', env),
+              apiKey: requireEnv('VINNUEFTIRLIT_GOPRO_API_KEY', env),
+              origin: env.VINNUEFTIRLIT_GOPRO_ORIGIN || undefined,
+              templateFieldId: optionalNumberEnv('VINNUEFTIRLIT_TEMPLATE_FIELD_ID', env),
+              kennitalaFieldId: optionalNumberEnv('VINNUEFTIRLIT_KENNITALA_FIELD_ID', env),
+              // MD-02 invariant: the webhook create path refuses to mint
+              // without a case-number field to stamp (duplicate-mint guard).
+              caseNumberFieldId: optionalNumberEnv('VINNUEFTIRLIT_CASE_NUMBER_FIELD_ID', env),
             },
           },
           malaskra: { apiKey: requireEnv('VINNUEFTIRLIT_MALASKRA_API_KEY', env) },
