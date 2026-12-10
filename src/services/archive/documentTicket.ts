@@ -11,6 +11,7 @@
  * with G2's createCase — but G1 wires nothing new.
  */
 
+import { buildPdfFilename } from './pdfFilename.js'
 import { resolveEndpoint } from '../../platform/tenant.js'
 import { createDocClient } from './docClient.js'
 import { recordOutcome } from './postResultToTicket.js'
@@ -99,10 +100,10 @@ export async function documentTicket(
     const fetched = await fetchTicketInfo(tenantConfig, ticketId)
     if (!fetched.ok) return fetched.result
     ;({ ticket, comments, attachments, failedAttachments } = fetched.info)
-    const { userMap, solvingAgentEmail, zendesk } = fetched.info
+    const { userMap, solvingAgentEmail, zendesk, sideConversations, inlineImages } = fetched.info
 
     // 3. Generate PDF
-    pdfBuffer = await renderPdf(ticket, comments, tenantConfig, userMap)
+    pdfBuffer = await renderPdf(ticket, comments, tenantConfig, userMap, sideConversations, inlineImages)
 
     // 4. Upload to document system
     // createDocClient is constructed here (original line-134 position) so a
@@ -158,7 +159,7 @@ export async function documentTicket(
         docSystem: ep.type,
         ticketId,
         durationMs: duration,
-        pdfFilename: `ticket-${ticketId}.pdf`,
+        pdfFilename: buildPdfFilename(ticketId, ticket?.subject),
         pdfSizeBytes: pdfBuffer.length,
         failedAttachments,
         timestamp: new Date().toISOString()

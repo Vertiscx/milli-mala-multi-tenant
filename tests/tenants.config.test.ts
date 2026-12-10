@@ -111,12 +111,16 @@ const validEnv: Record<string, string> = {
   LANDLAEKNIR_ONESYSTEMS_BASE_URL: 'https://onesystems.test.example',
   LANDLAEKNIR_ONESYSTEMS_APP_KEY: testSecret('landlaeknir-os-appkey', 40),
   LANDLAEKNIR_MALASKRA_API_KEY: testSecret('landlaeknir-malaskra-key', 40),
+  FJARSYSLAN_ZENDESK_SUBDOMAIN: 'fjarsyslan-test',
+  FJARSYSLAN_TICKET_CREATE_API_KEY: testSecret('fjarsyslan-create-api-key', 40),
+  FJARSYSLAN_TICKET_CREATE_OAUTH_CLIENT_ID: testSecret('fjarsyslan-create-client-id', 40),
+  FJARSYSLAN_TICKET_CREATE_OAUTH_CLIENT_SECRET: testSecret('fjarsyslan-create-client-secret', 40),
 }
 
 describe('loadTenants', () => {
   it('returns all tenants when all env vars are set', () => {
     const tenants = loadTenants(validEnv)
-    expect(tenants).toHaveLength(11)
+    expect(tenants).toHaveLength(12)
     expect(tenants[0].name).toBe('Kerfisstjórn')
     expect(tenants[1].name).toBe('Vinnueftirlitið')
     expect(tenants[2].name).toBe('Samgöngustofa')
@@ -127,6 +131,7 @@ describe('loadTenants', () => {
     expect(tenants[8].name).toBe('Þjóðskjalasafn Íslands')
     expect(tenants[9].name).toBe('Sjúkratryggingar Íslands')
     expect(tenants[10].name).toBe('Embætti landlæknis')
+    expect(tenants[11].name).toBe('Fjársýslan')
   })
 
   it('produces tenants that pass validateTenantConfig', () => {
@@ -185,12 +190,18 @@ describe('loadTenants', () => {
     expect(samgongustofa.services.archive!.endpoints.onesystems?.type).toBe('onesystems')
   })
 
-  it('includes internal notes in the Samgöngustofa PDF — the only tenant that does', () => {
+  it('includes internal notes only in the Samgöngustofa and Þjóðskrá PDFs', () => {
     const tenants = loadTenants(validEnv)
-    const samgongustofa = tenants.find(t => t.name === 'Samgöngustofa')!
-    expect(samgongustofa.services.archive!.pdf.includeInternalNotes).toBe(true)
-    for (const other of tenants.filter(t => t.name !== 'Samgöngustofa')) {
-      expect(other.services.archive!.pdf.includeInternalNotes).toBe(false)
+    const included = ['Samgöngustofa', 'Þjóðskrá']
+    for (const tenant of tenants.filter(t => t.services.archive)) {
+      expect(tenant.services.archive!.pdf.includeInternalNotes).toBe(included.includes(tenant.name))
+    }
+  })
+
+  it('includes side conversations for Þjóðskrá, Embætti landlæknis and Samgöngustofa only, and sets it explicitly on every archive tenant', () => {
+    const on = ['Þjóðskrá', 'Embætti landlæknis', 'Samgöngustofa']
+    for (const t of loadTenants(validEnv).filter(t => t.services.archive)) {
+      expect(t.services.archive!.pdf.includeSideConversations).toBe(on.includes(t.name))
     }
   })
 
@@ -402,7 +413,7 @@ describe('loadTenants — Þjóðskrá (OneSystems archive, ticket creation and 
       appKey: testSecret('thjod-os-appkey', 40),
     })
     expect(archive.malaskra.apiKey).toBe(testSecret('thjod-malaskra-key', 40))
-    expect(archive.pdf).toEqual({ companyName: 'Þjóðskrá', locale: 'is-IS', includeInternalNotes: false })
+    expect(archive.pdf).toEqual({ companyName: 'Þjóðskrá', locale: 'is-IS', includeInternalNotes: true, includeSideConversations: true })
   })
 
   it('wires the template, kennitala and case-number field IDs, and leaves them unset when absent', () => {
@@ -448,8 +459,8 @@ describe('loadTenants — Þjóðskrá (OneSystems archive, ticket creation and 
     expect(() => validateTenantConfig(thjodskra())).not.toThrow()
   })
 
-  it('is the only tenant with a ticketCreate section', () => {
-    for (const other of loadTenants(validEnv).filter(t => t.name !== 'Þjóðskrá')) {
+  it('is, with Fjársýslan, the only tenant with a ticketCreate section', () => {
+    for (const other of loadTenants(validEnv).filter(t => !['Þjóðskrá', 'Fjársýslan'].includes(t.name))) {
       expect(other.services.ticketCreate).toBeUndefined()
     }
   })
@@ -461,7 +472,7 @@ describe('loadTenants — Þjóðskrá (OneSystems archive, ticket creation and 
     delete env.THJODSKRA_TICKET_CREATE_OAUTH_CLIENT_SECRET
 
     expect(thjodskra(env).services.ticketCreate).toBeUndefined()
-    expect(loadTenants(env)).toHaveLength(11)
+    expect(loadTenants(env)).toHaveLength(12)
   })
 
   it.each([
@@ -499,7 +510,7 @@ describe('loadTenants — Þjóðskrá (OneSystems archive, ticket creation and 
     const tenant = thjodskra(env)
     expect(tenant.services.userUpdate).toBeUndefined()
     expect(tenant.services.ticketCreate).toBeDefined()
-    expect(loadTenants(env)).toHaveLength(11)
+    expect(loadTenants(env)).toHaveLength(12)
   })
 
   it.each([
@@ -616,3 +627,61 @@ describe('userUpdateSection', () => {
   })
 })
 
+describe('loadTenants — Fjársýslan (ticket creation only)', () => {
+  function fjarsyslan(env: Record<string, string | undefined> = validEnv) {
+    return loadTenants(env).find(t => t.brand_id === '39257543620498')!
+  }
+
+  it('configures Fjársýslan with its brand, name and subdomain, and no Zendesk email, API token, OAuth or webhook secret', () => {
+    const tenant = fjarsyslan()
+    expect(tenant.name).toBe('Fjársýslan')
+    expect(tenant.zendesk).toEqual({ subdomain: 'fjarsyslan-test' })
+  })
+
+  it('has ticket creation and no other service', () => {
+    const tenant = fjarsyslan()
+    expect(Object.keys(tenant.services)).toEqual(['ticketCreate'])
+    expect(tenant.services.ticketCreate).toEqual({
+      apiKey: testSecret('fjarsyslan-create-api-key', 40),
+      oauth: {
+        clientId: testSecret('fjarsyslan-create-client-id', 40),
+        clientSecret: testSecret('fjarsyslan-create-client-secret', 40),
+      },
+    })
+  })
+
+  it('passes validateTenantConfig', () => {
+    expect(() => validateTenantConfig(fjarsyslan())).not.toThrow()
+  })
+
+  it('does not share its ticket-create key with Þjóðskrá', () => {
+    const thjodskra = loadTenants(validEnv).find(t => t.name === 'Þjóðskrá')!
+    expect(fjarsyslan().services.ticketCreate!.apiKey).not.toBe(thjodskra.services.ticketCreate!.apiKey)
+  })
+
+  it('still loads, with no ticketCreate section, when none of its three variables are set', () => {
+    const env = { ...validEnv }
+    delete env.FJARSYSLAN_TICKET_CREATE_API_KEY
+    delete env.FJARSYSLAN_TICKET_CREATE_OAUTH_CLIENT_ID
+    delete env.FJARSYSLAN_TICKET_CREATE_OAUTH_CLIENT_SECRET
+
+    expect(fjarsyslan(env).services.ticketCreate).toBeUndefined()
+    expect(loadTenants(env)).toHaveLength(12)
+  })
+
+  it.each([
+    'FJARSYSLAN_TICKET_CREATE_API_KEY',
+    'FJARSYSLAN_TICKET_CREATE_OAUTH_CLIENT_ID',
+    'FJARSYSLAN_TICKET_CREATE_OAUTH_CLIENT_SECRET',
+  ])('throws naming %s when only that one of the three is missing', (name) => {
+    const env = { ...validEnv }
+    delete env[name]
+    expect(() => loadTenants(env)).toThrow(name)
+  })
+
+  it('throws when FJARSYSLAN_ZENDESK_SUBDOMAIN is missing', () => {
+    const env = { ...validEnv }
+    delete env.FJARSYSLAN_ZENDESK_SUBDOMAIN
+    expect(() => loadTenants(env)).toThrow('FJARSYSLAN_ZENDESK_SUBDOMAIN')
+  })
+})

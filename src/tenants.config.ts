@@ -256,6 +256,7 @@ export function loadTenants(env: Record<string, string | undefined> = process.en
             companyName: 'Kerfisstjórn',
             locale: 'is-IS',
             includeInternalNotes: false,
+            includeSideConversations: false,
           },
         },
       },
@@ -284,6 +285,7 @@ export function loadTenants(env: Record<string, string | undefined> = process.en
             companyName: 'Vinnueftirlitið',
             locale: 'is-IS',
             includeInternalNotes: false,
+            includeSideConversations: false,
           },
         },
       },
@@ -314,6 +316,7 @@ export function loadTenants(env: Record<string, string | undefined> = process.en
             companyName: 'Samgöngustofa',
             locale: 'is-IS',
             includeInternalNotes: true,
+            includeSideConversations: true,
           },
         },
       },
@@ -344,6 +347,7 @@ export function loadTenants(env: Record<string, string | undefined> = process.en
             companyName: 'Tryggingastofnun',
             locale: 'is-IS',
             includeInternalNotes: false,
+            includeSideConversations: false,
           },
         },
         ...ticketUpdateSection('TRYGGINGASTOFNUN', env),
@@ -377,6 +381,7 @@ export function loadTenants(env: Record<string, string | undefined> = process.en
             companyName: 'Tryggingastofnun',
             locale: 'is-IS',
             includeInternalNotes: false,
+            includeSideConversations: false,
           },
         },
       },
@@ -404,6 +409,7 @@ export function loadTenants(env: Record<string, string | undefined> = process.en
             companyName: 'HMS',
             locale: 'is-IS',
             includeInternalNotes: false,
+            includeSideConversations: false,
           },
         },
       },
@@ -436,6 +442,7 @@ export function loadTenants(env: Record<string, string | undefined> = process.en
             companyName: 'Sýslumenn',
             locale: 'is-IS',
             includeInternalNotes: false,
+            includeSideConversations: false,
           },
         },
       },
@@ -472,7 +479,8 @@ export function loadTenants(env: Record<string, string | undefined> = process.en
           pdf: {
             companyName: 'Þjóðskrá',
             locale: 'is-IS',
-            includeInternalNotes: false,
+            includeInternalNotes: true,
+            includeSideConversations: true,
           },
         },
         ...ticketCreateSection('THJODSKRA', env),
@@ -507,6 +515,7 @@ export function loadTenants(env: Record<string, string | undefined> = process.en
             companyName: 'Þjóðskjalasafn Íslands',
             locale: 'is-IS',
             includeInternalNotes: false,
+            includeSideConversations: false,
           },
         },
       },
@@ -539,6 +548,7 @@ export function loadTenants(env: Record<string, string | undefined> = process.en
             companyName: 'Sjúkratryggingar Íslands',
             locale: 'is-IS',
             includeInternalNotes: false,
+            includeSideConversations: false,
           },
         },
       },
@@ -571,8 +581,25 @@ export function loadTenants(env: Record<string, string | undefined> = process.en
             companyName: 'Embætti landlæknis',
             locale: 'is-IS',
             includeInternalNotes: false,
+            includeSideConversations: true,
           },
         },
+      },
+    },
+    {
+      // Ticket creation only — no archive, so no Zendesk
+      // email/apiToken/webhookSecret (those are archive-only).
+      // For now this is Fjársýslan's brand on the digitaliceland sandbox
+      // (subdomain digitaliceland1790338694, set in
+      // FJARSYSLAN_ZENDESK_SUBDOMAIN). Moving to production means a new
+      // brand_id here and a new subdomain, key and OAuth client.
+      brand_id: '39257543620498',
+      name: 'Fjársýslan',
+      zendesk: {
+        subdomain: requireEnv('FJARSYSLAN_ZENDESK_SUBDOMAIN', env),
+      },
+      services: {
+        ...ticketCreateSection('FJARSYSLAN', env),
       },
     },
   ]

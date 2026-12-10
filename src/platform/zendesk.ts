@@ -10,7 +10,7 @@
 
 import { createLogger, capBody } from './logger.js'
 import { fetchWithTimeout } from './http.js'
-import type { TenantConfig, ZendeskTicket, ZendeskComment, ZendeskUser, DownloadedAttachment, AttachmentsResult, Logger } from './types.js'
+import type { TenantConfig, ZendeskTicket, ZendeskComment, ZendeskUser, ZendeskSideConversation, ZendeskSideConversationEvent, DownloadedAttachment, AttachmentsResult, Logger } from './types.js'
 
 const logger: Logger = createLogger('zendesk')
 
@@ -19,6 +19,17 @@ const logger: Logger = createLogger('zendesk')
 // users/show_many (users:read), stamp fields and post the result note
 // (tickets:write). Confirmed on d3v (2026-11-04).
 export const ZENDESK_ARCHIVE_OAUTH_SCOPE = 'tickets:read tickets:write users:read'
+
+// Added to the archive scope only for tenants with
+// pdf.includeSideConversations. Zendesk's Side Conversations API names
+// this scope; tickets:read does not cover it. A client that isn't allowed
+// the scope gets 400 invalid_scope on the token request, so requesting it
+// for every tenant would break archiving for tenants that never use it.
+export const ZENDESK_SIDE_CONVERSATIONS_SCOPE = 'side_conversations:read'
+
+// Upper bound on pages followed for one paginated list, so a misbehaving
+// next_page can never loop forever.
+const MAX_PAGES = 50
 
 // Refresh well before actual expiry so a cached token can't expire in
 // flight; floored so a very short expires_in still caches briefly.
@@ -30,6 +41,8 @@ export interface ZendeskOAuthCredentials {
   brandId: string
   clientId: string
   clientSecret: string
+  /** Space-separated scopes; defaults to ZENDESK_ARCHIVE_OAUTH_SCOPE. */
+  scope?: string
 }
 
 interface CachedToken {
@@ -50,7 +63,7 @@ async function fetchAccessToken(subdomain: string, oauth: ZendeskOAuthCredential
       grant_type: 'client_credentials',
       client_id: oauth.clientId,
       client_secret: oauth.clientSecret,
-      scope: ZENDESK_ARCHIVE_OAUTH_SCOPE
+      scope: oauth.scope ?? ZENDESK_ARCHIVE_OAUTH_SCOPE
     }).toString()
   })
   if (!response.ok) {
@@ -179,6 +192,43 @@ export class ZendeskClient {
     return (data.comments as ZendeskComment[]) || []
   }
 
+  /**
+   * Fetch every page of a list endpoint. Zendesk returns the next page as
+   * a full URL in `next_page`; it is followed only while it stays on this
+   * client's own API base, and a next_page anywhere else is an error
+   * rather than a silently shortened list.
+   */
+  private async requestAllPages<T>(endpoint: string, key: string): Promise<T[]> {
+    const items: T[] = []
+    let path: string | null = endpoint
+    for (let page = 0; path !== null; page++) {
+      if (page >= MAX_PAGES) throw new Error(`Zendesk pagination exceeded ${MAX_PAGES} pages`)
+      const data = await this.request(path)
+      items.push(...((data[key] as T[] | undefined) ?? []))
+      const next = data.next_page
+      if (typeof next !== 'string' || next === '') {
+        path = null
+      } else if (next.startsWith(`${this.baseUrl}/`)) {
+        path = next.slice(this.baseUrl.length)
+      } else {
+        throw new Error('Zendesk next_page points outside the API base URL')
+      }
+    }
+    return items
+  }
+
+  async getSideConversations(ticketId: number): Promise<ZendeskSideConversation[]> {
+    return this.requestAllPages<ZendeskSideConversation>(
+      `/tickets/${ticketId}/side_conversations`, 'side_conversations'
+    )
+  }
+
+  async getSideConversationEvents(ticketId: number, sideConversationId: string): Promise<ZendeskSideConversationEvent[]> {
+    return this.requestAllPages<ZendeskSideConversationEvent>(
+      `/tickets/${ticketId}/side_conversations/${encodeURIComponent(sideConversationId)}/events`, 'events'
+    )
+  }
+
   async getUser(userId: number): Promise<ZendeskUser> {
     const data = await this.request(`/users/${userId}.json`)
     return data.user as ZendeskUser
@@ -224,63 +274,82 @@ export class ZendeskClient {
         }
         return finalize()
       }
-      try {
-        // SSRF protection: only allow genuine Zendesk URLs
-        const attUrl = new URL(att.content_url)
-        if (attUrl.protocol !== 'https:') {
+      const download = await this.downloadFile(att.content_url)
+      if (!download.ok) {
+        if (download.reason === 'non-HTTPS URL') {
           logger.warn('Skipping non-HTTPS attachment URL', { url: att.content_url })
-          failed.push({ filename: att.file_name, reason: 'non-HTTPS URL' })
-          continue
-        }
-        // Proper domain check: extract the last two labels and compare exactly.
-        // This prevents bypasses like "evil-zendesk.com" matching ".zendesk.com".
-        const hostParts = attUrl.hostname.split('.')
-        const domain = hostParts.slice(-2).join('.')
-        if (domain !== 'zendesk.com' && domain !== 'zdassets.com') {
+        } else if (download.reason === 'non-Zendesk URL') {
           logger.warn('Skipping non-Zendesk attachment URL', { url: att.content_url })
-          failed.push({ filename: att.file_name, reason: 'non-Zendesk URL' })
-          continue
-        }
-        // An OAuth token gets 403 on attachment URLs, while the URL itself
-        // works without any auth as long as the account's "Allow secure
-        // downloads" setting is off (checked on d3v, 2026-11-04). So an
-        // OAuth client sends no Authorization header here; if that
-        // setting is ever turned on, downloads fail and show up in the
-        // result note and the audit entry.
-        const response = await fetchWithTimeout(att.content_url, this.oauth
-          ? {}
-          : { headers: { 'Authorization': `Basic ${this.auth}` } })
-        if (!response.ok) {
+        } else if (download.reason === 'download error') {
+          logger.warn('Failed to download attachment', { filename: att.file_name, error: download.error })
+        } else {
           logger.warn('Attachment download returned non-OK status', {
-            filename: att.file_name, status: response.status
+            filename: att.file_name, status: download.status
           })
-          failed.push({ filename: att.file_name, reason: `download status ${response.status}` })
-          continue
         }
-        const buffer = Buffer.from(await response.arrayBuffer())
-        if (totalBytes + buffer.length > maxTotalBytes) {
-          logger.warn('Attachment total size limit reached', {
-            maxTotalBytes, currentBytes: totalBytes, skipped: all.length - i
-          })
-          for (const rest of all.slice(i)) {
-            failed.push({ filename: rest.file_name, reason: 'total size limit reached' })
-          }
-          return finalize()
-        }
-        totalBytes += buffer.length
-        attachments.push({
-          filename: att.file_name,
-          contentType: att.content_type,
-          size: att.size,
-          data: buffer
-        })
-        logger.debug('Downloaded attachment', { filename: att.file_name, size: att.size })
-      } catch (error) {
-        logger.warn('Failed to download attachment', { filename: att.file_name, error: (error as Error).message })
-        failed.push({ filename: att.file_name, reason: 'download error' })
+        failed.push({ filename: att.file_name, reason: download.reason })
+        continue
       }
+      const buffer = download.data
+      if (totalBytes + buffer.length > maxTotalBytes) {
+        logger.warn('Attachment total size limit reached', {
+          maxTotalBytes, currentBytes: totalBytes, skipped: all.length - i
+        })
+        for (const rest of all.slice(i)) {
+          failed.push({ filename: rest.file_name, reason: 'total size limit reached' })
+        }
+        return finalize()
+      }
+      totalBytes += buffer.length
+      attachments.push({
+        filename: att.file_name,
+        contentType: att.content_type,
+        size: att.size,
+        data: buffer
+      })
+      logger.debug('Downloaded attachment', { filename: att.file_name, size: att.size })
     }
     return finalize()
+  }
+
+  /**
+   * Download one file from Zendesk: an attachment's content_url, or an
+   * image pasted into a comment. Never throws; a refusal or failure comes
+   * back as a reason string for the result note.
+   *
+   * SSRF protection: only HTTPS URLs on zendesk.com or zdassets.com are
+   * fetched. The domain check compares the last two labels exactly, so
+   * "evil-zendesk.com" does not pass as ".zendesk.com".
+   */
+  async downloadFile(url: string): Promise<
+    | { ok: true; data: Buffer; contentType: string }
+    | { ok: false; reason: string; status?: number; error?: string }
+  > {
+    try {
+      const parsed = new URL(url)
+      if (parsed.protocol !== 'https:') return { ok: false, reason: 'non-HTTPS URL' }
+      const domain = parsed.hostname.split('.').slice(-2).join('.')
+      if (domain !== 'zendesk.com' && domain !== 'zdassets.com') {
+        return { ok: false, reason: 'non-Zendesk URL' }
+      }
+      // An OAuth token gets 403 on attachment URLs, while the URL itself
+      // works without any auth as long as the account's "Allow secure
+      // downloads" setting is off (checked on d3v, 2026-11-04). So an
+      // OAuth client sends no Authorization header here; if that
+      // setting is ever turned on, downloads fail and show up in the
+      // result note and the audit entry.
+      const response = await fetchWithTimeout(url, this.oauth
+        ? {}
+        : { headers: { 'Authorization': `Basic ${this.auth}` } })
+      if (!response.ok) {
+        return { ok: false, reason: `download status ${response.status}`, status: response.status }
+      }
+      const data = Buffer.from(await response.arrayBuffer())
+      const contentType = response.headers?.get?.('content-type') ?? ''
+      return { ok: true, data, contentType }
+    } catch (error) {
+      return { ok: false, reason: 'download error', error: (error as Error).message }
+    }
   }
 }
 
@@ -296,7 +365,10 @@ export function createZendeskClient(tenantConfig: TenantConfig): ZendeskClient {
     return new ZendeskClient(z.subdomain, {
       brandId: tenantConfig.brand_id,
       clientId: z.oauth.clientId,
-      clientSecret: z.oauth.clientSecret
+      clientSecret: z.oauth.clientSecret,
+      scope: tenantConfig.services.archive?.pdf?.includeSideConversations === true
+        ? `${ZENDESK_ARCHIVE_OAUTH_SCOPE} ${ZENDESK_SIDE_CONVERSATIONS_SCOPE}`
+        : ZENDESK_ARCHIVE_OAUTH_SCOPE
     })
   }
   if (!z.apiToken || !z.email) {
