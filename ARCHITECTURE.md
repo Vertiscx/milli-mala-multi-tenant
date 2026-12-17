@@ -81,14 +81,14 @@ src/
       fetch.ts                get ticket + comments + users + attachments; brand cross-check
       render.ts               PDF
       caseNumber.ts           read the case-number field, or fall back to ZD-<ticket>
-      createFlow.ts           create a case when the field is empty (OneSystems only)
+      createFlow.ts           create a case when the field is empty (OneSystems and GoPro)
       deliver.ts              upload PDF + attachments to the archive
       finalize.ts             failure bookkeeping
       audit.ts                audit entry writer
     postResultToTicket.ts   Writes an internal note + custom fields back to the ticket
     docClient.ts            THE adapter switch. Only place that branches on endpoint type.
     onesystems.ts           OneSystems adapter (upload + createCase)
-    gopro.ts                GoPro adapter (upload only)
+    gopro.ts                GoPro adapter (Tickets v1: upload + createCase, case lookups)
     pdf.ts                  jsPDF rendering
     inlineImages.ts         Images pasted into the text: draw, send separately, or report
     types.ts                Archive-only types (DocClient, DocumentationOutcome, ...)
@@ -142,7 +142,7 @@ Then, per endpoint:
 8. Write an audit entry and post an internal note back to the ticket with the outcome. If configured, stamp status and last-export custom fields.
 
 **`/v1/cases`** (Málaskrá app, agent-initiated)
-Same as webhook from step 3 on, but authenticated by `X-Api-Key` against the tenant's Málaskrá key, and the agent chooses explicitly: document into an existing `case_number`, or `create` a new case with a template and kennitala. Responds with a fixed seven-value outcome envelope: `documented`, `create_failed`, `orphan_case`, `validation`, `auth`, `brand_mismatch`, `gopro_create_unsupported`.
+Same as webhook from step 3 on, but authenticated by `X-Api-Key` against the tenant's Málaskrá key, and the agent chooses explicitly: document into an existing `case_number`, or `create` a new case with a template and kennitala (`create.onesystems`), or a template GUID and an optional full 10-digit kennitala (`create.gopro`; the case is named after its template). The `create` namespace must match the endpoint's backend. Responds with a fixed seven-value outcome envelope: `documented`, `create_failed`, `orphan_case`, `validation`, `auth`, `brand_mismatch`, `gopro_create_unsupported`.
 
 **`/v1/attachments`** (Málaskrá app)
 Authenticated by `X-Api-Key`. Forwards attachments to an existing case. No PDF.
@@ -190,9 +190,8 @@ This is the part of the system that carries the most domain knowledge. The rules
 | Situation | Behaviour |
 |---|---|
 | Ticket's case-number field is populated | Use it. Validate length and characters. Upload. |
-| Field is empty, backend is GoPro | Use `ZD-<ticket id>` as the case reference. GoPro cannot create cases. |
-| Field is empty, backend is OneSystems, template and kennitala fields present | **Create** a case in OneSystems, **stamp** the new number on the ticket, **then** upload. |
-| Field is empty, backend is OneSystems, template or kennitala missing | **422**, nothing created, nothing uploaded. Internal note explains which field is missing. |
+| Field is empty, template and kennitala fields present | **Create** a case (OneSystems, or GoPro from a template GUID), **stamp** the new number on the ticket, **then** upload. |
+| Field is empty, template or kennitala missing | **422**, nothing created, nothing uploaded. Internal note explains which field is missing. There is no `ZD-<ticket id>` fallback for GoPro: GoPro rejects case numbers it doesn't know. |
 | Case was created but stamp or upload then failed | **207** with the created case number in the body and the audit entry. Never a 5xx. |
 | Any failure before a case is created | **500**. Zendesk retries. Safe because nothing was minted. |
 

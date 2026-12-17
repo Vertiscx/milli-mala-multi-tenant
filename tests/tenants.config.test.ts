@@ -36,8 +36,7 @@ const validEnv: Record<string, string> = {
   VINNUEFTIRLIT_ZENDESK_API_TOKEN: testSecret('vinn-zd-token', 40),
   VINNUEFTIRLIT_ZENDESK_WEBHOOK_SECRET: testSecret('vinn-zd-webhook', 40),
   VINNUEFTIRLIT_GOPRO_BASE_URL: 'https://gopro.test.example/',
-  VINNUEFTIRLIT_GOPRO_USERNAME: 'verjandi',
-  VINNUEFTIRLIT_GOPRO_PASSWORD: testSecret('vinn-gopro-pass', 24),
+  VINNUEFTIRLIT_GOPRO_API_KEY: testSecret('vinn-gopro-webkey', 24),
   VINNUEFTIRLIT_MALASKRA_API_KEY: testSecret('vinn-malaskra-key', 40),
   SAMGONGUSTOFA_ZENDESK_SUBDOMAIN: 'samgongustofa-test',
   SAMGONGUSTOFA_ZENDESK_EMAIL: 'admin@samgongustofa.test',
@@ -333,10 +332,10 @@ describe('loadTenants', () => {
     expect(() => loadTenants(env)).toThrow('KERFISSTJORN_ONESYSTEMS_BASE_URL')
   })
 
-  it('throws when VINNUEFTIRLIT_GOPRO_PASSWORD is missing', () => {
+  it('throws when VINNUEFTIRLIT_GOPRO_API_KEY is missing', () => {
     const env = { ...validEnv }
-    delete env.VINNUEFTIRLIT_GOPRO_PASSWORD
-    expect(() => loadTenants(env)).toThrow('VINNUEFTIRLIT_GOPRO_PASSWORD')
+    delete env.VINNUEFTIRLIT_GOPRO_API_KEY
+    expect(() => loadTenants(env)).toThrow('VINNUEFTIRLIT_GOPRO_API_KEY')
   })
 
   it('throws when an env var is the empty string', () => {
@@ -373,16 +372,23 @@ describe('loadTenants', () => {
     expect(() => loadTenants(env)).toThrow('KERFISSTJORN_TEMPLATE_FIELD_ID')
   })
 
-  it('does not wire template/kennitala field IDs for the GoPro tenant (Vinnueftirlitið)', () => {
+  it('wires template, kennitala and case-number field IDs into the GoPro endpoint (Vinnueftirlitið)', () => {
     const env = {
       ...validEnv,
       VINNUEFTIRLIT_TEMPLATE_FIELD_ID: '33333',
       VINNUEFTIRLIT_KENNITALA_FIELD_ID: '44444',
+      VINNUEFTIRLIT_CASE_NUMBER_FIELD_ID: '55555',
     }
     const tenants = loadTenants(env)
-    const vinnueftirlit = tenants.find(t => t.name === 'Vinnueftirlitið')!
-    expect(vinnueftirlit.services.archive!.endpoints.gopro?.templateFieldId).toBeUndefined()
-    expect(vinnueftirlit.services.archive!.endpoints.gopro?.kennitalaFieldId).toBeUndefined()
+    const gopro = tenants.find(t => t.name === 'Vinnueftirlitið')!.services.archive!.endpoints.gopro
+    expect(gopro?.templateFieldId).toBe(33333)
+    expect(gopro?.kennitalaFieldId).toBe(44444)
+    expect(gopro?.caseNumberFieldId).toBe(55555)
+  })
+
+  it('leaves the GoPro field IDs undefined when unset (Vinnueftirlitið)', () => {
+    const gopro = loadTenants(validEnv).find(t => t.name === 'Vinnueftirlitið')!.services.archive!.endpoints.gopro
+    expect(gopro?.caseNumberFieldId).toBeUndefined()
   })
 })
 
