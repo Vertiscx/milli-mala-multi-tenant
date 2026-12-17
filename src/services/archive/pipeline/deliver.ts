@@ -23,6 +23,7 @@ export async function postToCase(
     filename: uploadFilename,
     pdfBuffer,
     attachments,
-    metadata: { ticketId, subject: ticket.subject }
+    metadata: { ticketId, subject: ticket.subject },
+    documentDate: ticket.created_at
   })
 }

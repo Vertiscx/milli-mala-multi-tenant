@@ -1,5 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { OneSystemsClient } from '../src/services/archive/onesystems.js'
+import { postToCase } from '../src/services/archive/pipeline/deliver.js'
+import type { ZendeskTicket } from '../src/platform/types.js'
+import type { DocClient } from '../src/services/archive/types.js'
 
 // Mock fetch globally
 global.fetch = vi.fn() as unknown as typeof fetch
@@ -311,5 +314,69 @@ describe('OneSystemsClient', () => {
       const callBody = (global.fetch as ReturnType<typeof vi.fn>).mock.calls[0][1].body
       expect(callBody).toContain('&lt;data&gt;test&lt;/data&gt;')
     })
+
+    // The Date field of a multipart body, e.g. "2025-03-04T09:15:00.000Z"
+    const dateFieldOf = (body: string): string => {
+      const match = body.match(/name="Date"\r\n\r\n([^\r]*)\r\n/)
+      if (!match) throw new Error('Date field not found')
+      return match[1]
+    }
+
+    it('should send the ticket submit time as Date for the PDF and each attachment', async () => {
+      ;(global.fetch as ReturnType<typeof vi.fn>)
+        .mockResolvedValueOnce({ ok: true, json: async () => ({ success: true }) })
+        .mockResolvedValueOnce({ ok: true, json: async () => ({ success: true }) })
+
+      await client.uploadDocument({
+        caseNumber: 'CASE-1',
+        filename: 'test.pdf',
+        pdfBuffer: Buffer.from('pdf'),
+        attachments: [{ filename: 'image.png', contentType: 'image/png', size: 3, data: Buffer.from('png') }],
+        documentDate: '2025-03-04T09:15:00Z'
+      })
+
+      const calls = (global.fetch as ReturnType<typeof vi.fn>).mock.calls
+      expect(calls).toHaveLength(2)
+      expect(dateFieldOf(calls[0][1].body)).toBe('2025-03-04T09:15:00.000Z')
+      expect(dateFieldOf(calls[1][1].body)).toBe('2025-03-04T09:15:00.000Z')
+    })
+
+    it.each([
+      ['missing', undefined],
+      ['empty', ''],
+      ['unparseable', 'not-a-date']
+    ])('should fall back to the upload time when the ticket date is %s', async (_label, documentDate) => {
+      ;(global.fetch as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ success: true })
+      })
+
+      const before = Date.now()
+      await client.uploadDocument({
+        caseNumber: 'CASE-1',
+        filename: 'test.pdf',
+        pdfBuffer: Buffer.from('pdf'),
+        documentDate
+      })
+      const after = Date.now()
+
+      const sent = Date.parse(dateFieldOf((global.fetch as ReturnType<typeof vi.fn>).mock.calls[0][1].body))
+      expect(sent).toBeGreaterThanOrEqual(before)
+      expect(sent).toBeLessThanOrEqual(after)
+    })
+  })
+})
+
+describe('postToCase', () => {
+  it('should pass the ticket created_at to the doc client as documentDate', async () => {
+    const uploadDocument = vi.fn().mockResolvedValue({ success: true })
+    const docClient: DocClient = { uploadDocument }
+    const ticket = { id: 456, subject: 'Test ticket', created_at: '2025-03-04T09:15:00Z' } as ZendeskTicket
+
+    await postToCase(docClient, 'CASE-1', ticket, 456, Buffer.from('pdf'), [])
+
+    expect(uploadDocument).toHaveBeenCalledWith(
+      expect.objectContaining({ caseNumber: 'CASE-1', documentDate: '2025-03-04T09:15:00Z' })
+    )
   })
 })
