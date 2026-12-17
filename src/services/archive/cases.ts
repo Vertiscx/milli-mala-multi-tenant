@@ -5,8 +5,10 @@
  * /Users/brynjolfur/dev/malaskra_v3/.planning/GATEWAY-CHANGES.md §GW-06).
  *
  * Malaskrá sends: { ticket_id, brand_id, doc_endpoint } plus EXACTLY ONE OF
- *   - create: { onesystems: { caseTemplate, kennitala, caseName? } }  → mint a new case
- *                                                                       (backend-namespaced)
+ *   - create: { onesystems: { caseTemplate, kennitala } }  → mint a new case
+ *                                                            (backend-namespaced; a caseName, if
+ *                                                            sent, is ignored: the OneSystems
+ *                                                            template names the case)
  *   - case_number: string                             → document into an existing case
  *
  * Every structured response body is the GW-06 envelope:
@@ -107,7 +109,7 @@ export async function handleCases({ body, headers, tenantConfig, docEndpoint, au
 
     // create path: validate the GW-06 backend-namespaced create sub-shape
     // (body.create.onesystems.caseTemplate / .kennitala — NOT flat).
-    let createParams: { caseTemplate: string; kennitala: string; caseName?: string } | undefined
+    let createParams: { caseTemplate: string; kennitala: string } | undefined
     if (hasCreate) {
       const c = body.create as Record<string, unknown>
       const ns = c?.onesystems as Record<string, unknown> | undefined
@@ -123,11 +125,7 @@ export async function handleCases({ body, headers, tenantConfig, docEndpoint, au
           }
         }
       }
-      createParams = {
-        caseTemplate,
-        kennitala,
-        caseName: typeof ns?.caseName === 'string' ? ns.caseName : undefined
-      }
+      createParams = { caseTemplate, kennitala }
     }
 
     logger.info('Cases request', { brand_id: brandId, ticketId, docEndpoint, intent: hasCreate ? 'create' : 'case_number' })
@@ -195,7 +193,6 @@ export async function handleCases({ body, headers, tenantConfig, docEndpoint, au
         const result = await (docClient as OneSystemsClient).createCase({
           caseTemplate: createParams!.caseTemplate,
           kennitala: createParams!.kennitala,
-          caseName: createParams!.caseName,
           externalId: `ticket_${ticketId}`,
           currentUser: solvingAgentEmail
         })

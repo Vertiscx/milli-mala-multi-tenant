@@ -239,14 +239,15 @@ export class OneSystemsClient implements DocClient {
   async createCase(params: CreateCaseParams): Promise<CreateCaseResult> {
     await this.ensureAuthenticated()
 
-    const { caseTemplate, kennitala, externalId, caseName, currentUser } = params
+    const { caseTemplate, kennitala, externalId, currentUser } = params
     const timestamp = Date.now()
 
-    // cases.ts:228-234 — EXACTLY these 5 fields, this order.
+    // cases.ts:228-234 — EXACTLY these 5 fields, this order. caseName is
+    // always empty: the OneSystems case template decides the case name.
     const payload = {
       idNumber: normalizeKennitala(kennitala),
       caseTemplate,
-      caseName: caseName ?? `ZendeskCase_${String(timestamp)}`,
+      caseName: '',
       externalId: String(externalId ?? `ticket_${String(timestamp)}`),
       currentUser: currentUser ?? DEFAULT_EXTERNAL_USER
     }

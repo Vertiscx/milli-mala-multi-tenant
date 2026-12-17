@@ -684,7 +684,7 @@ describe('documentTicket webhook create path', () => {
     expect(payload).toMatchObject({
       idNumber: '0101902989',
       caseTemplate: 'Almennt erindi',
-      caseName: 'Test ticket',
+      caseName: '',
       externalId: 'ticket_123',
       currentUser: 'agent@test.com'
     })

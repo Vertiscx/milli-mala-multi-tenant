@@ -198,7 +198,6 @@ export async function runWebhookCreateFlow(args: {
   const created = await (docClient as OneSystemsClient).createCase({
     caseTemplate: createInputs.template,
     kennitala: createInputs.kennitala,
-    caseName: ticket.subject,
     externalId: `ticket_${ticketId}`,
     currentUser: solvingAgentEmail
   })
