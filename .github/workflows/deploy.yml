@@ -1,17 +1,18 @@
 name: Build and Deploy
 
+# Deploys are manual only: merge to main, make sure any new or changed
+# secrets are in Parameter Store, then run this workflow on main.
+# To roll back or restart with fresh secrets, set image_tag to an existing SHA.
 on:
   workflow_dispatch:
     inputs:
       image_tag:
         description: 'Deploy specific image tag (skip build)'
         required: false
-  pull_request:
-    types: [closed]
-    branches: [main]
-  push:
-    tags:
-      - 'v*'
+
+concurrency:
+  group: deploy-prod
+  cancel-in-progress: false
 
 env:
   DOCKER_REGISTRY: 821090935708.dkr.ecr.eu-west-1.amazonaws.com
@@ -19,10 +20,11 @@ env:
   AWS_REGION: eu-west-1
   ECS_CLUSTER: tooling-prod
   ECS_SERVICE: prod-milli-mala-multi-tenant
+  SSM_PATH: /milli-mala
 
 jobs:
   build-and-deploy:
-    if: github.event.pull_request.merged == true || github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    if: github.ref == 'refs/heads/main'
     runs-on: arc-shared
     permissions:
       id-token: write
@@ -43,9 +45,6 @@ jobs:
           if [[ -n "${{ github.event.inputs.image_tag }}" ]]; then
             echo "tag=${{ github.event.inputs.image_tag }}" >> $GITHUB_OUTPUT
             echo "skip_build=true" >> $GITHUB_OUTPUT
-          elif [[ $GITHUB_REF == refs/tags/* ]]; then
-            echo "tag=${GITHUB_REF#refs/tags/}" >> $GITHUB_OUTPUT
-            echo "skip_build=false" >> $GITHUB_OUTPUT
           else
             echo "tag=$(git rev-parse --short HEAD)" >> $GITHUB_OUTPUT
             echo "skip_build=false" >> $GITHUB_OUTPUT
@@ -65,13 +64,40 @@ jobs:
 
       - name: Deploy to ECS
         run: |
+          set -euo pipefail
+
           TASK_DEF=$(aws ecs describe-task-definition \
             --task-definition $ECS_SERVICE \
             --query 'taskDefinition' \
             --output json)
 
-          echo "$TASK_DEF" | jq --arg TAG "${{ steps.meta.outputs.tag }}" '
+          # Build the container's secrets list from every parameter under
+          # $SSM_PATH, so new Parameter Store entries are picked up on deploy
+          # without editing the task definition by hand. Names only; values
+          # are never read here (ECS fetches them when the task starts).
+          ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
+          SECRETS=$(aws ssm describe-parameters \
+            --parameter-filters "Key=Path,Values=$SSM_PATH" \
+            --query 'Parameters[].Name' \
+            --output json \
+            | jq --arg ARN "arn:aws:ssm:$AWS_REGION:$ACCOUNT_ID:parameter" \
+                '[.[] | {name: (split("/") | last), valueFrom: ($ARN + .)}] | sort_by(.name)')
+
+          if [[ $(echo "$SECRETS" | jq length) -eq 0 ]]; then
+            echo "::error::No parameters found under $SSM_PATH, refusing to deploy without secrets"
+            exit 1
+          fi
+
+          echo "Secrets added since last revision:"
+          jq -rn --argjson old "$(echo "$TASK_DEF" | jq '[.containerDefinitions[0].secrets[]?.name]')" \
+                 --argjson new "$(echo "$SECRETS" | jq '[.[].name]')" '($new - $old)[] // empty' | sed 's/^/  + /'
+          echo "Secrets removed since last revision:"
+          jq -rn --argjson old "$(echo "$TASK_DEF" | jq '[.containerDefinitions[0].secrets[]?.name]')" \
+                 --argjson new "$(echo "$SECRETS" | jq '[.[].name]')" '($old - $new)[] // empty' | sed 's/^/  - /'
+
+          echo "$TASK_DEF" | jq --arg TAG "${{ steps.meta.outputs.tag }}" --argjson SECRETS "$SECRETS" '
             .containerDefinitions[0].image = (.containerDefinitions[0].image | split(":")[0] + ":" + $TAG) |
+            .containerDefinitions[0].secrets = $SECRETS |
             del(.taskDefinitionArn, .revision, .status, .requiresAttributes, .placementConstraints, .compatibilities, .registeredAt, .registeredBy, .enableFaultInjection)
           ' > /tmp/new-task-def.json
 
@@ -81,12 +107,34 @@ jobs:
             --output text)
 
           aws ecs update-service \
-            --cluster $ECS_CLUSTER \
-            --service $ECS_SERVICE \
-            --task-definition $NEW_ARN
+            --cluster "$ECS_CLUSTER" \
+            --service "$ECS_SERVICE" \
+            --task-definition "$NEW_ARN" > /dev/null
 
-          aws ecs wait services-stable \
-            --cluster $ECS_CLUSTER \
-            --services $ECS_SERVICE
+          # Follow this deploy's own ECS deployment rather than using
+          # `aws ecs wait services-stable`. The service has the deployment
+          # circuit breaker with rollback enabled, so a failed deploy ends with
+          # the service stable on the *previous* revision, which the generic
+          # waiter reports as success.
+          echo "Waiting for $NEW_ARN to roll out..."
+          for _ in $(seq 1 80); do   # 80 x 15s = 20 min
+            STATE=$(aws ecs describe-services \
+              --cluster "$ECS_CLUSTER" \
+              --services "$ECS_SERVICE" \
+              --query "services[0].deployments[?taskDefinition=='$NEW_ARN'].rolloutState | [0]" \
+              --output text)
+            case "$STATE" in
+              COMPLETED)
+                echo "✅ Deployed ${{ steps.meta.outputs.tag }} ($NEW_ARN)"
+                exit 0
+                ;;
+              FAILED|None)
+                echo "::error::Deploy of ${{ steps.meta.outputs.tag }} failed. ECS rolled back to the previous revision, so this version is NOT live. Ask DevOps to check the container logs in CloudWatch (usually a missing or invalid secret)."
+                exit 1
+                ;;
+            esac
+            sleep 15
+          done
 
-          echo "✅ Deployed ${{ steps.meta.outputs.tag }}"
+          echo "::error::Timed out after 20 minutes waiting for $NEW_ARN to roll out. Ask DevOps to check the ECS service."
+          exit 1
