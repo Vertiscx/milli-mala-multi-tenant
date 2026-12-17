@@ -18,7 +18,6 @@ export interface CreateCaseParams {
   caseTemplate: string
   kennitala: string
   externalId?: string
-  caseName?: string
   currentUser?: string
 }
 

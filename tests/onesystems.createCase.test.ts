@@ -54,7 +54,6 @@ describe('OneSystemsClient.createCase', () => {
       caseTemplate: 'TPL',
       kennitala: '0101901234',
       externalId: 'ext-1',
-      caseName: 'My Case',
       currentUser: 'agent@x.is'
     })
 
@@ -62,7 +61,7 @@ describe('OneSystemsClient.createCase', () => {
     expect(body).toEqual({
       idNumber: '0101901234',
       caseTemplate: 'TPL',
-      caseName: 'My Case',
+      caseName: '',
       externalId: 'ext-1',
       currentUser: 'agent@x.is'
     })
@@ -76,13 +75,13 @@ describe('OneSystemsClient.createCase', () => {
     expect(parsedBody().idNumber).toBe('0101901234')
   })
 
-  it('applies synthetic fallbacks for caseName/externalId/currentUser', async () => {
+  it('always sends an empty caseName and applies synthetic fallbacks for externalId/currentUser', async () => {
     mockOk('CASE-1')
 
     await client.createCase({ caseTemplate: 'TPL', kennitala: '0101901234' })
 
     const body = parsedBody()
-    expect(body.caseName).toMatch(/^ZendeskCase_\d+$/)
+    expect(body.caseName).toBe('')
     expect(body.externalId).toMatch(/^ticket_\d+$/)
     expect(body.currentUser).toBe('Zendesk')
   })

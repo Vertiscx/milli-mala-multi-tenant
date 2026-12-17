@@ -359,6 +359,27 @@ describe('handleCases', () => {
     expect(urls.some(u => u.includes('CreateCaseUid'))).toBe(true)
   })
 
+  it('ignores a caseName sent by the app: CreateCaseUid goes out with an empty caseName', async () => {
+    mockTicketPrelude()
+    fetchMock()
+      .mockResolvedValueOnce({ ok: true, text: async () => JSON.stringify({ token: 'os' }) })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ caseNumber: 'OS-9' }) })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ ticket: {} }) })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ success: true }) })
+
+    const result = await handleCases({
+      body: { ticket_id: 123, create: { onesystems: { ...NS_CREATE.onesystems, caseName: 'Nafn frá appi' } } },
+      headers: KEY,
+      tenantConfig: makeTenantConfig(),
+      docEndpoint: 'onesystems'
+    })
+    expect(result.status).toBe(200)
+    expect(result.body.outcome).toBe('documented')
+    const createCall = fetchMock().mock.calls.find(c => String(c[0]).includes('CreateCaseUid'))
+    const sent = JSON.parse((createCall![1] as { body: string }).body) as Record<string, unknown>
+    expect(sent.caseName).toBe('')
+  })
+
   // (14) documented — case_number path happy
   it('happy case_number path → 200 documented caseNumber, no CreateCaseUid', async () => {
     mockTicketPrelude()
