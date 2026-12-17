@@ -44,6 +44,19 @@ function extractCaseNumber(res: unknown): string {
   return ''
 }
 
+/**
+ * The `Date` field of AddDocument2. Uses the ticket's submit time when it
+ * is a parseable timestamp; otherwise the upload time, so a missing or
+ * malformed date never fails an upload.
+ */
+export function resolveDocumentDate(documentDate?: string): string {
+  if (documentDate) {
+    const parsed = new Date(documentDate)
+    if (!Number.isNaN(parsed.getTime())) return parsed.toISOString()
+  }
+  return new Date().toISOString()
+}
+
 export class OneSystemsClient implements DocClient {
   baseUrl: string
   appKey: string
@@ -93,8 +106,11 @@ export class OneSystemsClient implements DocClient {
     }
   }
 
-  async uploadDocument({ caseNumber, filename, pdfBuffer, attachments = [], metadata = {} }: UploadDocumentParams): Promise<unknown> {
+  async uploadDocument({ caseNumber, filename, pdfBuffer, attachments = [], metadata = {}, documentDate }: UploadDocumentParams): Promise<unknown> {
     await this.ensureAuthenticated()
+
+    // One Date for the PDF and every attachment: the ticket's submit time.
+    const dateField = resolveDocumentDate(documentDate)
 
     const boundary = `----formdata-${Date.now()}-${Math.random().toString(36).substring(2)}`
     const base64Pdf = pdfBuffer.toString('base64')
@@ -135,7 +151,7 @@ export class OneSystemsClient implements DocClient {
     formParts.push(`--${boundary}`)
     formParts.push(`Content-Disposition: form-data; name="Date"`)
     formParts.push('')
-    formParts.push(new Date().toISOString())
+    formParts.push(dateField)
 
     formParts.push(`--${boundary}`)
     formParts.push(`Content-Disposition: form-data; name="XML"`)
@@ -195,7 +211,7 @@ export class OneSystemsClient implements DocClient {
       attParts.push(`--${attBoundary}`)
       attParts.push(`Content-Disposition: form-data; name="Date"`)
       attParts.push('')
-      attParts.push(new Date().toISOString())
+      attParts.push(dateField)
 
       attParts.push(`--${attBoundary}`)
       attParts.push(`Content-Disposition: form-data; name="XML"`)

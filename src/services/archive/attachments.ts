@@ -172,7 +172,8 @@ export async function handleAttachments({ body, headers, tenantConfig, docEndpoi
           caseNumber,
           filename: att.filename,
           pdfBuffer: att.data,
-          metadata: { ticketId, source: 'malaskra-attachment' }
+          metadata: { ticketId, source: 'malaskra-attachment' },
+          documentDate: ticket.created_at
         })
         forwarded++
         logger.debug('Forwarded attachment', { brand_id: brandId, filename: att.filename, caseNumber })

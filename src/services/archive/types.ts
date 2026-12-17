@@ -8,6 +8,12 @@ export interface UploadDocumentParams {
   pdfBuffer: Buffer
   attachments?: DownloadedAttachment[]
   metadata?: Record<string, unknown>
+  /**
+   * When the source ticket was submitted (Zendesk `created_at`, ISO 8601).
+   * Doc systems that record a document date use this instead of the
+   * upload time. Optional: clients fall back to the upload time.
+   */
+  documentDate?: string
 }
 
 export interface DocClient {

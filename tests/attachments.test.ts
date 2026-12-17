@@ -160,7 +160,7 @@ describe('handleAttachments', () => {
       // getTicket
       .mockResolvedValueOnce({
         ok: true,
-        json: async () => ({ ticket: { id: 123, brand_id: 360001234567 } })
+        json: async () => ({ ticket: { id: 123, brand_id: 360001234567, created_at: '2025-03-04T09:15:00Z' } })
       })
       // getTicketComments
       .mockResolvedValueOnce({
@@ -208,6 +208,10 @@ describe('handleAttachments', () => {
     expect(result.body.attachments_forwarded).toBe(1)
     expect(result.body.doc_system).toBe('onesystems')
     expect(result.body.brand_id).toBe('360001234567')
+
+    // The OneSystems upload carries the ticket's submit time, not the upload time
+    const uploadBody = (global.fetch as ReturnType<typeof vi.fn>).mock.calls[4][1].body
+    expect(uploadBody).toContain('name="Date"\r\n\r\n2025-03-04T09:15:00.000Z\r\n')
   })
 
   it('should forward attachments to GoPro when docEndpoint points to gopro', async () => {
