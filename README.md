@@ -50,7 +50,7 @@ Every archive POST (`/v1/webhook`, `/v1/cases`, `/v1/attachments`) carries the s
 }
 ```
 
-`/v1/cases` additionally takes exactly one of `case_number` (file into an existing case) or `create` (create a case first). Its response is a fixed envelope with an `outcome` of `documented`, `orphan_case`, `create_failed`, `validation`, `auth`, `brand_mismatch` or `gopro_create_unsupported`. See [ARCHITECTURE.md](ARCHITECTURE.md#5-case-numbers-and-the-failure-rules) for what each means and why.
+`/v1/cases` additionally takes exactly one of `case_number` (file into an existing case) or `create` (create a case first). With `case_number` on a OneSystems endpoint it also accepts an optional `folder_id`, the item ID of a folder inside that case to file into. Its response is a fixed envelope with an `outcome` of `documented`, `orphan_case`, `create_failed`, `validation`, `auth`, `brand_mismatch` or `gopro_create_unsupported`. See [ARCHITECTURE.md](ARCHITECTURE.md#5-case-numbers-and-the-failure-rules) for what each means and why.
 
 `/v1/tickets/update` belongs to a different service and takes a different shape: `brand_id` sits **inside** `ticket`, alongside the ticket id and whatever fields are to be set.
 

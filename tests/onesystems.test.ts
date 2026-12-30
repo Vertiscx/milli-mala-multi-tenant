@@ -183,6 +183,28 @@ describe('OneSystemsClient', () => {
       expect(callBody).toContain('name="XML"')
     })
 
+    it('files the PDF and every attachment into folderId when given', async () => {
+      ;(global.fetch as ReturnType<typeof vi.fn>).mockResolvedValue({
+        ok: true,
+        json: async () => ({ success: true })
+      })
+
+      await client.uploadDocument({
+        caseNumber: 'CASE-123',
+        folderId: 'FOLDER-9',
+        filename: 'ticket-456.pdf',
+        pdfBuffer: Buffer.from('pdf'),
+        attachments: [{ filename: 'a.txt', contentType: 'text/plain', data: Buffer.from('a'), size: 1 }]
+      })
+
+      const bodies = (global.fetch as ReturnType<typeof vi.fn>).mock.calls.map(c => c[1].body as string)
+      expect(bodies).toHaveLength(2)
+      for (const b of bodies) {
+        expect(b).toContain('name="CaseNumber"\r\n\r\nFOLDER-9\r\n')
+        expect(b).not.toContain('CASE-123')
+      }
+    })
+
     it('should use default user "Zendesk" when user is not set', async () => {
       const noUserClient = new OneSystemsClient('https://api.test.com', 'key')
       noUserClient.token = 'valid-token'

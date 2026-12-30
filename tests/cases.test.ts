@@ -311,6 +311,48 @@ describe('handleCases', () => {
     expect(result.body.error).not.toContain('OneSystems upload failed')
   })
 
+  // folder_id: file into a folder of an existing OneSystems case
+  describe('folder_id', () => {
+    const post = (body: Record<string, unknown>, tenantConfig = makeTenantConfig(), docEndpoint = 'onesystems') =>
+      handleCases({ body: { ticket_id: 123, ...body }, headers: KEY, tenantConfig, docEndpoint })
+
+    it('uploads into the folder but reports and stamps the case number', async () => {
+      mockTicketPrelude()
+      fetchMock().mockImplementation(async () => ({
+        ok: true, status: 200, json: async () => ({}), text: async () => JSON.stringify({ token: 't' })
+      }))
+
+      const result = await post({ case_number: 'C-1', folder_id: 'UdpfR6mimUGmieQRZUyAw' })
+
+      expect(result.status).toBe(200)
+      expect(result.body).toEqual({ ok: true, outcome: 'documented', caseNumber: 'C-1' })
+      const calls = fetchMock().mock.calls as [string, { body?: string }?][]
+      const upload = calls.find(([url]) => url.includes('AddDocument2'))
+      expect(upload?.[1]?.body).toContain('name="CaseNumber"\r\n\r\nUdpfR6mimUGmieQRZUyAw\r\n')
+      const ticketWrites = calls.filter(([url, o]) => url.includes('zendesk.com') && o?.body)
+      expect(ticketWrites.length).toBeGreaterThan(0)
+      for (const [, o] of ticketWrites) expect(o?.body).not.toContain('UdpfR6mimUGmieQRZUyAw')
+    })
+
+    it.each([
+      ['together with create', { create: NS_CREATE, folder_id: 'F' }],
+      ['not a string', { case_number: 'C-1', folder_id: 7 }],
+      ['control characters', { case_number: 'C-1', folder_id: 'a\r\nb' }]
+    ])('rejects folder_id %s → 400 validation, no network', async (_name, body) => {
+      const result = await post(body)
+      expect(result.status).toBe(400)
+      expect(result.body.outcome).toBe('validation')
+      expect(global.fetch).not.toHaveBeenCalled()
+    })
+
+    it('rejects folder_id on a GoPro endpoint → 400 validation, no network', async () => {
+      const result = await post({ case_number: 'C-1', folder_id: 'F' }, goproTenantConfig(), 'gopro')
+      expect(result.status).toBe(400)
+      expect(result.body.outcome).toBe('validation')
+      expect(global.fetch).not.toHaveBeenCalled()
+    })
+  })
+
   // (12) case_number path upload fail → generic 500, NOT a GW-06 outcome
   it('case_number path upload fail → 500 { error,duration_ms } no ok/outcome/caseNumber, no CreateCaseUid', async () => {
     mockTicketPrelude()
