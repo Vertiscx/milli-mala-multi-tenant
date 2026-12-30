@@ -4,6 +4,8 @@ import type { TenantConfig, AuditStore, DownloadedAttachment } from '../../platf
 
 export interface UploadDocumentParams {
   caseNumber: string
+  /** OneSystems only: item ID of a folder inside the case to file into. */
+  folderId?: string
   filename: string
   pdfBuffer: Buffer
   attachments?: DownloadedAttachment[]

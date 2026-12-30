@@ -14,7 +14,8 @@ export async function postToCase(
   ticket: ZendeskTicket,
   ticketId: number,
   pdfBuffer: Buffer,
-  attachments: DownloadedAttachment[]
+  attachments: DownloadedAttachment[],
+  folderId?: string
 ): Promise<void> {
   const uploadFilename = buildPdfFilename(ticketId, ticket.subject)
 
@@ -23,6 +24,7 @@ export async function postToCase(
     filename: uploadFilename,
     pdfBuffer,
     attachments,
+    folderId,
     metadata: { ticketId, subject: ticket.subject }
   })
 }

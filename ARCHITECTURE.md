@@ -142,7 +142,7 @@ Then, per endpoint:
 8. Write an audit entry and post an internal note back to the ticket with the outcome. If configured, stamp status and last-export custom fields.
 
 **`/v1/cases`** (Málaskrá app, agent-initiated)
-Same as webhook from step 3 on, but authenticated by `X-Api-Key` against the tenant's Málaskrá key, and the agent chooses explicitly: document into an existing `case_number`, or `create` a new case with a template and kennitala. Responds with a fixed seven-value outcome envelope: `documented`, `create_failed`, `orphan_case`, `validation`, `auth`, `brand_mismatch`, `gopro_create_unsupported`.
+Same as webhook from step 3 on, but authenticated by `X-Api-Key` against the tenant's Málaskrá key, and the agent chooses explicitly: document into an existing `case_number`, or `create` a new case with a template and kennitala. For an existing OneSystems case the app may add `folder_id`, and the PDF and attachments go into that folder; the ticket keeps the case number. Responds with a fixed seven-value outcome envelope: `documented`, `create_failed`, `orphan_case`, `validation`, `auth`, `brand_mismatch`, `gopro_create_unsupported`.
 
 **`/v1/attachments`** (Málaskrá app)
 Authenticated by `X-Api-Key`. Forwards attachments to an existing case. No PDF.

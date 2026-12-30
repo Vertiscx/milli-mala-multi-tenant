@@ -93,8 +93,12 @@ export class OneSystemsClient implements DocClient {
     }
   }
 
-  async uploadDocument({ caseNumber, filename, pdfBuffer, attachments = [], metadata = {} }: UploadDocumentParams): Promise<unknown> {
+  async uploadDocument({ caseNumber, folderId, filename, pdfBuffer, attachments = [], metadata = {} }: UploadDocumentParams): Promise<unknown> {
     await this.ensureAuthenticated()
+
+    // OneSystems files into a folder when the folder's item ID is sent in the
+    // CaseNumber field. Logs and the ticket keep the real case number.
+    const uploadTarget = folderId ?? caseNumber
 
     const boundary = `----formdata-${Date.now()}-${Math.random().toString(36).substring(2)}`
     const base64Pdf = pdfBuffer.toString('base64')
@@ -115,7 +119,7 @@ export class OneSystemsClient implements DocClient {
     formParts.push(`--${boundary}`)
     formParts.push(`Content-Disposition: form-data; name="CaseNumber"`)
     formParts.push('')
-    formParts.push(sanitize(caseNumber))
+    formParts.push(sanitize(uploadTarget))
 
     formParts.push(`--${boundary}`)
     formParts.push(`Content-Disposition: form-data; name="User"`)
@@ -146,7 +150,7 @@ export class OneSystemsClient implements DocClient {
 
     const body = formParts.join('\r\n')
 
-    logger.info('Uploading to OneSystems', { caseNumber })
+    logger.info('Uploading to OneSystems', { caseNumber, toFolder: folderId !== undefined })
 
     const response = await fetchWithTimeout(`${this.baseUrl}/api/OneRecord/AddDocument2`, {
       method: 'POST',
@@ -175,7 +179,7 @@ export class OneSystemsClient implements DocClient {
       attParts.push(`--${attBoundary}`)
       attParts.push(`Content-Disposition: form-data; name="CaseNumber"`)
       attParts.push('')
-      attParts.push(sanitize(caseNumber))
+      attParts.push(sanitize(uploadTarget))
 
       attParts.push(`--${attBoundary}`)
       attParts.push(`Content-Disposition: form-data; name="User"`)

@@ -8,6 +8,8 @@
  *   - create: { onesystems: { caseTemplate, kennitala, caseName? } }  → mint a new case
  *                                                                       (backend-namespaced)
  *   - case_number: string                             → document into an existing case
+ * and, only together with case_number on a OneSystems endpoint:
+ *   - folder_id?: string                              → file into this folder of the case
  *
  * Every structured response body is the GW-06 envelope:
  *   success: { ok:true,  outcome:'documented', caseNumber }
@@ -105,6 +107,18 @@ export async function handleCases({ body, headers, tenantConfig, docEndpoint, au
       }
     }
 
+    // folder_id: optional, and only meaningful inside an existing case
+    let folderId: string | undefined
+    if (body.folder_id != null && body.folder_id !== '') {
+      if (typeof body.folder_id !== 'string' || validateCaseNumber(body.folder_id)) {
+        return { status: 400, body: { ok: false, outcome: 'validation', error: 'Invalid folder_id' } }
+      }
+      if (!hasCase) {
+        return { status: 400, body: { ok: false, outcome: 'validation', error: 'folder_id requires case_number' } }
+      }
+      folderId = body.folder_id
+    }
+
     // create path: validate the GW-06 backend-namespaced create sub-shape
     // (body.create.onesystems.caseTemplate / .kennitala — NOT flat).
     let createParams: { caseTemplate: string; kennitala: string; caseName?: string } | undefined
@@ -138,6 +152,10 @@ export async function handleCases({ body, headers, tenantConfig, docEndpoint, au
       ep = resolveEndpoint(tenantConfig, docEndpoint)
     } catch (err) {
       return { status: 400, body: { ok: false, outcome: 'validation', error: (err as Error).message } }
+    }
+
+    if (folderId !== undefined && ep.type !== 'onesystems') {
+      return { status: 400, body: { ok: false, outcome: 'validation', error: 'folder_id is not supported for this doc system' } }
     }
 
     // ─── LOCKED order (post-gate) ─────────────────────────────────────
@@ -251,7 +269,7 @@ export async function handleCases({ body, headers, tenantConfig, docEndpoint, au
       }
 
       // 5. postToCase (upload the PDF into the case)
-      await postToCase(docClient, caseNumber, ticket, ticketId, pdfBuffer, attachments)
+      await postToCase(docClient, caseNumber, ticket, ticketId, pdfBuffer, attachments, folderId)
     } catch (err) {
       if (createdCaseNumber !== undefined) {
         // CREATE PATH — a number was minted the caller does not yet have.
